@@ -1,0 +1,47 @@
+# Kodi Media Center language file
+# Addon Name: 3D Clock
+# Addon id: screensaver.3dclock
+# Addon Provider: Naezzhy Petr, Rozhuk Ivan
+msgid ""
+msgstr ""
+"Project-Id-Version: KODI Main\n"
+"Report-Msgid-Bugs-To: https://github.com/rozhuk-im/3dclock_screensaver\n"
+"POT-Creation-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: Rozhuk Ivan <rozhuk.im@gmail.com>\n"
+"Language-Team: Russian (http://www.transifex.com/projects/p/kodi-main/language/ru_RU/)\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: ru_RU\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+msgctxt "Addon Summary"
+msgid "3D clock screensaver"
+msgstr "Объёмные часы"
+
+msgctxt "Addon Description"
+msgid "Rotating cubes with hours, minutes and seconds in front of the flame.[CR]Port of the 3dclock_screensaver project."
+msgstr "Кубы с часами, минутами и секундами на фоне пламени.[CR]Порт проекта 3dclock_screensaver."
+
+# Following strings used for addon settings dialog
+
+msgctxt "#30000"
+msgid "General"
+msgstr "Основное"
+
+msgctxt "#30010"
+msgid "Rotation speed"
+msgstr "Скорость вращения"
+
+msgctxt "#30011"
+msgid "Show flame background"
+msgstr "Показывать фон из пламени"
+
+msgctxt "#30012"
+msgid "Flame refresh rate (fps)"
+msgstr "Частота обновления пламени (кадр/с)"
+
+msgctxt "#30013"
+msgid "Show spheres"
+msgstr "Показывать шары"
