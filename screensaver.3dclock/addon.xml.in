@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<addon
+  id="screensaver.3dclock"
+  version="1.0.0"
+  name="3D Clock"
+  provider-name="Naezzhy Petr, Rozhuk Ivan">
+  <requires>@ADDON_DEPENDS@</requires>
+  <extension
+    point="xbmc.ui.screensaver"
+    library_@PLATFORM@="@LIBRARY_FILENAME@"/>
+  <extension point="xbmc.addon.metadata">
+    <license>BSD-2-Clause</license>
+    <website>https://github.com/rozhuk-im/3dclock_screensaver</website>
+    <source>https://github.com/rozhuk-im/3dclock_screensaver</source>
+    <assets>
+      <icon>resources/icon.png</icon>
+      <fanart>resources/fanart.png</fanart>
+      <screenshot>resources/screenshot-01.png</screenshot>
+    </assets>
+    <news>
+      v1.0.0
+      - initial release as a Kodi add-on
+      - ported from the 3dclock_screensaver project
+    </news>
+    <summary lang="en_GB">3D clock screensaver</summary>
+    <description lang="en_GB">Rotating cubes with hours, minutes and seconds in front of the flame.[CR]Port of the 3dclock_screensaver project.</description>
+    <summary lang="ru_RU">Объёмные часы</summary>
+    <description lang="ru_RU">Кубы с часами, минутами и секундами на фоне пламени.[CR]Порт проекта 3dclock_screensaver.</description>
+  </extension>
+</addon>

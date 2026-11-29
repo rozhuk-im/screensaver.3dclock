@@ -1,0 +1,43 @@
+#version 150
+
+// varying
+in vec4 v_color;
+in vec3 v_normal;
+in vec2 v_texcoord;
+
+// uniform
+uniform sampler2D u_texture;
+uniform bool u_texturing;
+uniform bool u_lighting;
+uniform vec3 u_lightDirection;
+uniform vec3 u_lightAmbient;
+uniform vec3 u_lightDiffuse;
+uniform vec3 u_globalAmbient;
+
+out vec4 fragColor;
+
+void main()
+{
+  vec4 texel = vec4(1.0, 1.0, 1.0, 1.0);
+  vec4 color = v_color;
+  vec3 n;
+  float ndl;
+
+  if (u_texturing)
+    texel = texture(u_texture, v_texcoord);
+
+  if (u_lighting)
+  {
+    n = normalize(v_normal);
+    /* two sided lighting, same as GL_LIGHT_MODEL_TWO_SIDE of the original code */
+    if (!gl_FrontFacing)
+      n = -n;
+    ndl = max(0.0, dot(n, normalize(u_lightDirection)));
+    color.rgb = v_color.rgb * (u_globalAmbient + u_lightAmbient + u_lightDiffuse * ndl);
+  }
+
+  color = clamp(color, 0.0, 1.0);
+
+  /* GL_MODULATE of the original code */
+  fragColor = color * texel;
+}

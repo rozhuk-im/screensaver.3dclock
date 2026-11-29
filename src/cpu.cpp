@@ -1,0 +1,480 @@
+/*
+ *  Copyright (C) 2002-2020 Naezzhy Petr(Наезжий Пётр) <petn@mail.ru>
+ *  Copyright (C) 2020-2026 Rozhuk Ivan <rozhuk.im@gmail.com>
+ *
+ *  SPDX-License-Identifier: BSD-2-Clause
+ *  See LICENSE.md for more information.
+ */
+
+#include "cpu.h"
+
+#include <ft2build.h>
+#include FT_FREETYPE_H
+
+#include <cmath>
+#include <cstring>
+
+#ifndef M_PI
+#define M_PI			3.14159265358979323846
+#endif
+
+static void raster_point(cpu_ctx_t *ctx, uint8_t *buf, int x, int y,
+    const color_t &color, bool blend);
+static void raster_rect(cpu_ctx_t *ctx, uint8_t *buf, int x0, int y0, int x1, int y1,
+    const color_t &color, bool blend);
+static void raster_triangle(cpu_ctx_t *ctx, uint8_t *buf, const float *p0, const float *p1,
+    const float *p2, const color_t &color, bool blend);
+static void raster_line(cpu_ctx_t *ctx, uint8_t *buf, int x0, int y0, int x1, int y1,
+    float width, const color_t &color, bool blend);
+static void raster_glyph(cpu_ctx_t *ctx, uint8_t *buf, int x, int y, const glyph_t &glyph,
+    const color_t &color);
+
+static inline uint8_t
+f_to_u8(float v) {
+
+	if (v < 0.0f)
+		v = 0.0f;
+	else if (v > 1.0f)
+		v = 1.0f;
+
+	return ((uint8_t)(v * 255.0f));
+}
+
+void
+cpu_init(cpu_ctx_t *ctx) {
+
+	memset(ctx->glyphs, 0x00, sizeof(ctx->glyphs));
+
+	ctx->palBuf.assign((size_t)FLAME_WIDTH * FLAME_HEIGHT, 0x00);
+	ctx->flameBuf.assign((size_t)FLAME_WIDTH * FLAME_HEIGHT * 3, 0x00);
+
+	ctx->faceBytes = (size_t)BITMAP_WIDTH * BITMAP_HEIGHT * 4;
+	ctx->faceBuf.assign(ctx->faceBytes, 0x00);
+
+	ctx->palitInit = false;
+
+	/* Filling flame palette, same as in the original program */
+	for (size_t i = 0; i < 64; i ++) {
+		ctx->palit[i + 0].r = (uint8_t)(i * 4);
+		ctx->palit[i + 64].r = 0xff;
+		ctx->palit[i + 64].g = (uint8_t)(i * 4);
+		ctx->palit[i + 128].r = 0xff;
+		ctx->palit[i + 128].g = 0xff;
+		ctx->palit[i + 128].b = (uint8_t)(i * 4);
+		ctx->palit[i + 192].r = 0xff;
+		ctx->palit[i + 192].g = 0xff;
+		ctx->palit[i + 192].b = 0xff;
+	}
+	ctx->palitInit = true;
+}
+
+/*
+ * Small and fast pseudo random generator, arc4random() of the original program
+ * is not portable enough.
+ */
+void
+cpu_rng_seed(cpu_ctx_t *ctx, uint32_t seed) {
+
+	ctx->rngState = (seed | 1u) ^ 0x5f3759dfu;
+
+	/* Do not allow weak initial state */
+	for (int i = 0; i < 8; i ++) {
+		cpu_rand_byte(ctx);
+	}
+}
+
+uint8_t
+cpu_rand_byte(cpu_ctx_t *ctx) {
+
+	ctx->rngState ^= ctx->rngState << 13;
+	ctx->rngState ^= ctx->rngState >> 17;
+	ctx->rngState ^= ctx->rngState << 5;
+
+	return ((uint8_t)(ctx->rngState >> 16));
+}
+
+uint32_t
+cpu_rand_val(cpu_ctx_t *ctx, uint32_t max_val) {
+
+	return ((cpu_rand_byte(ctx) * 256u + cpu_rand_byte(ctx)) % (max_val + 1));
+}
+
+/* Flame updating, two pass flame gen method of the original program */
+void
+cpu_flame_update(cpu_ctx_t *ctx) {
+	size_t i, j;
+	uint8_t tmp, color;
+	uint8_t *pal_buf = ctx->palBuf.data();
+	rgb_t *flame_buf = (rgb_t *)ctx->flameBuf.data();
+
+	/* Flame seeds */
+	for (i = 0; i < FLAME_WIDTH; i += 8) {
+		color = cpu_rand_byte(ctx);
+		for (j = 0; j < 8; j ++) {
+			pal_buf[(i + j) * FLAME_HEIGHT + 0] = color; /* seed row of the field */
+		}
+	}
+
+	for (i = 1; i < (FLAME_WIDTH - 1); i ++) {
+		for (j = 1; j < (FLAME_HEIGHT - 1); j ++) {
+			tmp = (uint8_t)((pal_buf[(i - 1) * FLAME_HEIGHT + j - 1] +
+				pal_buf[i * FLAME_HEIGHT + j - 1] +
+				pal_buf[(i + 1) * FLAME_HEIGHT + j - 1]) / 2.97f);
+			if (tmp > 1) {
+				tmp --;
+			} else {
+				tmp = 0;
+			}
+			pal_buf[i * FLAME_HEIGHT + j] = tmp;
+		}
+	}
+	for (i = (FLAME_WIDTH - 2); i > 1; i --) {
+		for (j = 1; j < (FLAME_HEIGHT - 1); j ++) {
+			tmp = (uint8_t)((pal_buf[(i - 1) * FLAME_HEIGHT + j - 1] +
+				pal_buf[i * FLAME_HEIGHT + j - 1] +
+				pal_buf[(i + 1) * FLAME_HEIGHT + j - 1]) / 2.97f);
+			if (tmp > 1) {
+				tmp --;
+			} else {
+				tmp = 0;
+			}
+			pal_buf[i * FLAME_HEIGHT + j] = tmp;
+			flame_buf[i * FLAME_HEIGHT + j] = ctx->palit[tmp];
+		}
+	}
+}
+
+/*
+ * Glyphs of digits from the font, FreeType part of the original program
+ */
+bool
+cpu_glyphs_collect(cpu_ctx_t *ctx, const char *font_path) {
+	FT_Library lib = NULL;
+	FT_Face font = NULL;
+	FT_GlyphSlot gliph = NULL;
+
+	if (0 != FT_Init_FreeType(&lib))
+		return (false);
+
+	if (0 != FT_New_Face(lib, font_path, 0, &font))
+		goto err_out;
+
+	if (0 != FT_Set_Char_Size(font, (FONT_HEIGHT << 6), (FONT_HEIGHT << 6), 96, 96))
+		goto err_out;
+
+	gliph = font->glyph;
+	for (size_t i = 0; i < nitems(ctx->glyphs); i ++) {
+		if (0 != FT_Load_Char(font, (FT_ULong)('0' + i), FT_LOAD_RENDER)) {
+			continue;
+		}
+		if (gliph->bitmap.width == 0 || gliph->bitmap.rows == 0)
+			continue;
+
+		ctx->glyphs[i].width = gliph->bitmap.width;
+		ctx->glyphs[i].height = gliph->bitmap.rows;
+		ctx->glyphs[i].top = gliph->bitmap_top;
+		ctx->glyphs[i].left = gliph->bitmap_left;
+		ctx->glyphs[i].bitmap.assign(gliph->bitmap.buffer,
+			gliph->bitmap.buffer + gliph->bitmap.width * gliph->bitmap.rows);
+	}
+
+	FT_Done_Face(font);
+	FT_Done_FreeType(lib);
+
+	return (true);
+
+err_out:
+	FT_Done_Face(font);
+	FT_Done_FreeType(lib);
+
+	return (false);
+}
+
+////////////////////////////////////////////////////////////////////////////
+// Software rasterizer used to compose cube face textures.
+// Coordinates are y-up, buffer row 0 is the bottom row of the texture,
+// this way texture coordinates of the original program can be used as is.
+
+static void
+raster_point(cpu_ctx_t *ctx, uint8_t *buf, int x, int y, const color_t &color, bool blend) {
+	uint8_t *d;
+	float a, da, oa;
+
+	(void)ctx;
+
+	if (x < 0 || y < 0 || x >= BITMAP_WIDTH || y >= BITMAP_HEIGHT)
+		return;
+
+	d = &buf[((size_t)y * BITMAP_WIDTH + x) * 4];
+
+	if (!blend) {
+		d[0] = f_to_u8(color.r);
+		d[1] = f_to_u8(color.g);
+		d[2] = f_to_u8(color.b);
+		d[3] = f_to_u8(color.a);
+		return;
+	}
+
+	/* source-over */
+	a = color.a;
+	da = d[3] / 255.0f;
+	oa = a + da * (1.0f - a);
+	if (oa <= 0.0f) {
+		d[0] = d[1] = d[2] = d[3] = 0;
+		return;
+	}
+	d[0] = f_to_u8((color.r * a + (d[0] / 255.0f) * da * (1.0f - a)) / oa);
+	d[1] = f_to_u8((color.g * a + (d[1] / 255.0f) * da * (1.0f - a)) / oa);
+	d[2] = f_to_u8((color.b * a + (d[2] / 255.0f) * da * (1.0f - a)) / oa);
+	d[3] = f_to_u8(oa);
+}
+
+static void
+raster_rect(cpu_ctx_t *ctx, uint8_t *buf, int x0, int y0, int x1, int y1,
+    const color_t &color, bool blend) {
+
+	for (int y = y0; y <= y1; y ++) {
+		for (int x = x0; x <= x1; x ++) {
+			raster_point(ctx, buf, x, y, color, blend);
+		}
+	}
+}
+
+static void
+raster_triangle(cpu_ctx_t *ctx, uint8_t *buf, const float *p0, const float *p1,
+    const float *p2, const color_t &color, bool blend) {
+	float e0, e1, e2;
+	int x0, y0, x1, y1;
+
+	/* bounding box */
+	x0 = (int)floorf(fminf(p0[0], fminf(p1[0], p2[0])));
+	y0 = (int)floorf(fminf(p0[1], fminf(p1[1], p2[1])));
+	x1 = (int)ceilf(fmaxf(p0[0], fmaxf(p1[0], p2[0])));
+	y1 = (int)ceilf(fmaxf(p0[1], fmaxf(p1[1], p2[1])));
+
+	for (int y = y0; y <= y1; y ++) {
+		for (int x = x0; x <= x1; x ++) {
+			const float px = x + 0.5f;
+			const float py = y + 0.5f;
+
+			e0 = (p1[0] - p0[0]) * (py - p0[1]) - (p1[1] - p0[1]) * (px - p0[0]);
+			e1 = (p2[0] - p1[0]) * (py - p1[1]) - (p2[1] - p1[1]) * (px - p1[0]);
+			e2 = (p0[0] - p2[0]) * (py - p2[1]) - (p0[1] - p2[1]) * (px - p2[0]);
+
+			/* accept both winding directions, there is no culling in the original */
+			if ((e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 <= 0 && e1 <= 0 && e2 <= 0))
+				raster_point(ctx, buf, x, y, color, blend);
+		}
+	}
+}
+
+/* Thick line, used to draw the yellow octagon of the cube face */
+static void
+raster_line(cpu_ctx_t *ctx, uint8_t *buf, int x0, int y0, int x1, int y1, float width,
+    const color_t &color, bool blend) {
+	const int w = (int)(width + 0.5f);
+	const int hw = w / 2;
+	int dx, dy, sx, sy, err, e2, x, y;
+
+	dx = abs(x1 - x0);
+	dy = -abs(y1 - y0);
+	sx = (x0 < x1) ? 1 : -1;
+	sy = (y0 < y1) ? 1 : -1;
+	err = dx + dy;
+	x = x0;
+	y = y0;
+
+	for (;;) {
+		for (int oy = -hw; oy <= w - hw; oy ++) {
+			for (int ox = -hw; ox <= w - hw; ox ++) {
+				raster_point(ctx, buf, x + ox, y + oy, color, blend);
+			}
+		}
+		if (x == x1 && y == y1)
+			break;
+		e2 = 2 * err;
+		if (e2 >= dy) {
+			err += dy;
+			x += sx;
+		}
+		if (e2 <= dx) {
+			err += dx;
+			y += sy;
+		}
+	}
+}
+
+/* Paste glyph to the face texture, glyph rows are stored top-down */
+static void
+raster_glyph(cpu_ctx_t *ctx, uint8_t *buf, int x, int y, const glyph_t &glyph,
+    const color_t &color) {
+	const uint8_t *bm = glyph.bitmap.data();
+	color_t c = color;
+
+	if (glyph.width == 0 || glyph.height == 0 || bm == nullptr)
+		return;
+
+	for (uint32_t row = 0; row < glyph.height; row ++) {
+		for (uint32_t col = 0; col < glyph.width; col ++) {
+			const uint8_t coverage = bm[row * glyph.width + col];
+			if (coverage == 0)
+				continue;
+			c.a = color.a * 0.97f * (coverage / 255.0f);
+			/* top row of the glyph goes to the top of the glyph area */
+			raster_point(ctx, buf, x + (int)col, y + (int)(glyph.height - 1 - row), c, true);
+		}
+	}
+}
+
+/*
+ * Compose cube face texture, see draw_time_edge_texture() of the original
+ * program: background, borders, corner triangles, yellow line and two digits.
+ */
+uint8_t *
+cpu_face_compose(cpu_ctx_t *ctx, uint32_t value) {
+	size_t i;
+	uint32_t x;
+	uint8_t digits[2];
+	uint8_t *buf;
+	const uint32_t y = ((BITMAP_HEIGHT - FONT_HEIGHT) / 2);
+	const glyph_t *glyph;
+
+	if (99 < value)
+		return (nullptr);
+
+	buf = ctx->faceBuf.data();
+	memset(buf, 0x00, ctx->faceBytes);
+
+	digits[0] = (uint8_t)(value / 10);
+	digits[1] = (uint8_t)(value % 10);
+
+	/* Background quad, borders and triangles are drawn without blending */
+	raster_rect(ctx, buf, (int)faceBackgroundRect[0], (int)faceBackgroundRect[1],
+		(int)faceBackgroundRect[2], (int)faceBackgroundRect[3], colorBackground, false);
+
+	raster_rect(ctx, buf, (int)faceBottomRect[0], (int)faceBottomRect[1],
+		(int)faceBottomRect[2], (int)faceBottomRect[3], colorBorder, false);
+	raster_rect(ctx, buf, (int)faceLeftRect[0], (int)faceLeftRect[1],
+		(int)faceLeftRect[2], (int)faceLeftRect[3], colorBorder, false);
+	raster_rect(ctx, buf, (int)faceRightRect[0], (int)faceRightRect[1],
+		(int)faceRightRect[2], (int)faceRightRect[3], colorBorder, false);
+	raster_rect(ctx, buf, (int)faceTopRect[0], (int)faceTopRect[1],
+		(int)faceTopRect[2], (int)faceTopRect[3], colorBorder, false);
+
+	for (i = 0; i < nitems(faceTriangles); i ++) {
+		raster_triangle(ctx, buf, &faceTriangles[i][0], &faceTriangles[i][2],
+			&faceTriangles[i][4], colorTriangles, false);
+	}
+
+	/* Lines */
+	for (i = 0; i < nitems(faceLineLoop); i ++) {
+		const size_t n = (i + 1) % nitems(faceLineLoop);
+		raster_line(ctx, buf, (int)faceLineLoop[i][0], (int)faceLineLoop[i][1],
+			(int)faceLineLoop[n][0], (int)faceLineLoop[n][1], LINE_WIDTH, colorLine, false);
+	}
+
+	/* Draw glyphs, they are blended over the decoration */
+	x = ((BITMAP_WIDTH / 2) - (ctx->glyphs[digits[0]].width +
+		(uint32_t)ctx->glyphs[digits[0]].left));
+	for (i = 0; i < 2; i ++) {
+		glyph = &ctx->glyphs[digits[i]];
+		raster_glyph(ctx, buf, (int)x, (int)y, *glyph, colorGlyph);
+		x += (glyph->width + (uint32_t)glyph->left);
+	}
+
+	return (buf);
+}
+
+////////////////////////////////////////////////////////////////////////////
+// Geometry, texture coordinates are normalized and colors are baked in,
+// see the drawing code of the original program
+
+void
+cpu_build_cube_mesh(std::vector<vertex_t> &mesh) {
+	static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+
+	mesh.clear();
+
+	for (size_t f = 0; f < nitems(cube_faces); f ++) {
+		for (int k = 0; k < 6; k ++) {
+			const int i = idx[k];
+			vertex_t v;
+
+			memcpy(v.pos, cube_faces[f].pos[i], sizeof(v.pos));
+			memcpy(v.normal, cube_faces[f].normal, sizeof(v.normal));
+			memcpy(v.color, &colorCube, sizeof(v.color));
+			v.tex[0] = cube_faces[f].tex[i][0] * TEX_SCALE;
+			v.tex[1] = cube_faces[f].tex[i][1] * TEX_SCALE;
+
+			mesh.push_back(v);
+		}
+	}
+}
+
+/* Flame background quad, see the original drawing code */
+void
+cpu_build_flame_quad(std::vector<vertex_t> &mesh, float aspect) {
+	static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+
+	mesh.clear();
+
+	for (int k = 0; k < 6; k ++) {
+		const int i = idx[k];
+		vertex_t v;
+
+		v.pos[0] = flameQuadPos[i][0] * aspect;
+		v.pos[1] = flameQuadPos[i][1];
+		v.pos[2] = flameQuadPos[i][2];
+		v.normal[0] = 0.0f;
+		v.normal[1] = 0.0f;
+		v.normal[2] = 1.0f;
+		memcpy(v.color, &colorFlame, sizeof(v.color));
+		v.tex[0] = flameQuadTex[i][0] * (1.0f / FLAME_WIDTH);
+		v.tex[1] = flameQuadTex[i][1] * (1.0f / FLAME_HEIGHT);
+
+		mesh.push_back(v);
+	}
+}
+
+/* Spheres between cubes, replaces gluSphere() of the original program */
+void
+cpu_build_sphere_mesh(std::vector<vertex_t> &mesh) {
+	static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+	const float step_lat = (float)(M_PI / SPHERE_STACKS);
+	const float step_lon = (float)(2.0 * M_PI / SPHERE_SLICES);
+
+	mesh.clear();
+
+	for (int i = 0; i < SPHERE_STACKS; i ++) {
+		const float lat0 = (float)(-M_PI / 2.0) + i * step_lat;
+		const float lat1 = lat0 + step_lat;
+
+		for (int j = 0; j < SPHERE_SLICES; j ++) {
+			const float lon0 = j * step_lon;
+			const float lon1 = lon0 + step_lon;
+			const float p[4][2] = {
+				{ lat0, lon0 }, { lat0, lon1 }, { lat1, lon1 }, { lat1, lon0 }
+			};
+
+			for (int k = 0; k < 6; k ++) {
+				const int n = idx[k];
+				const float la = p[n][0];
+				const float lo = p[n][1];
+				vertex_t v;
+
+				v.pos[0] = SPHERE_RADIUS * cosf(la) * cosf(lo);
+				v.pos[1] = SPHERE_RADIUS * sinf(la);
+				v.pos[2] = SPHERE_RADIUS * cosf(la) * sinf(lo);
+				/* normals of the sphere centered at origin are its positions */
+				v.normal[0] = v.pos[0] / SPHERE_RADIUS;
+				v.normal[1] = v.pos[1] / SPHERE_RADIUS;
+				v.normal[2] = v.pos[2] / SPHERE_RADIUS;
+				memcpy(v.color, &colorSphere, sizeof(v.color));
+				v.tex[0] = 0.0f;
+				v.tex[1] = 0.0f;
+
+				mesh.push_back(v);
+			}
+		}
+	}
+}

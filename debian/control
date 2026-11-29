@@ -1,0 +1,24 @@
+Source: kodi-screensaver-3dclock
+Priority: extra
+Maintainer: Rozhuk Ivan <rozhuk.im@gmail.com>
+Build-Depends: debhelper (>= 9.0.0), cmake, kodi-addon-dev,
+               libgl1-mesa-dev, libgles2-mesa-dev,
+               libglm-dev, libfreetype-dev, zlib1g-dev
+Standards-Version: 4.1.2
+Section: libs
+Homepage: https://github.com/rozhuk-im/3dclock_screensaver
+
+Package: kodi-screensaver-3dclock
+Section: libs
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: 3D Clock screensaver for Kodi
+ Rotating cubes with hours, minutes and seconds in front of the flame.
+ Port of the 3dclock_screensaver project.
+
+Package: kodi-screensaver-3dclock-dbg
+Section: debug
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: debug symbols for 3D Clock screensaver for Kodi
+ debug symbols for 3D Clock screensaver for Kodi
