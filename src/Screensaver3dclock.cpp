@@ -475,7 +475,9 @@ CScreensaver3dclock::Render() {
 	}
 
 	/* Drawing time cubes. */
-	glEnable(GL_DEPTH_TEST);
+	glDisable(GL_DEPTH_TEST);	/* the original keeps the depth test disabled for the
+					   cubes, so the semi transparent faces are blended
+					   with the faces behind them */
 	for (i = 0; i < CUBES_COUNT; i ++) {
 		modelView = glm::translate(m_viewMatrix,
 			glm::vec3(m_cubes[i].x, m_cubes[i].y, range_z));
@@ -489,6 +491,7 @@ CScreensaver3dclock::Render() {
 	/* Drawing spheres between cubes. */
 	if (m_showSpheres) {
 		glDisable(GL_BLEND);
+		glEnable(GL_DEPTH_TEST);	/* as in the original, enabled only for the spheres */
 		for (i = 0; i < nitems(sphere_x); i ++) {
 			modelView = glm::translate(m_viewMatrix,
 				glm::vec3(sphere_x[i], sphere_y[i], range_z));
