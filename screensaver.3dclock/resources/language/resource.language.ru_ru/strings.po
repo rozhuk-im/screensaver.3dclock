@@ -45,3 +45,7 @@ msgstr "Частота обновления пламени (кадр/с)"
 msgctxt "#30013"
 msgid "Show spheres"
 msgstr "Показывать шары"
+
+msgctxt "#30014"
+msgid "Show flame reflections on cube edges"
+msgstr "Показывать отражения пламени на гранях кубов"

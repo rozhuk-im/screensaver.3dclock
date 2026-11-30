@@ -73,6 +73,7 @@ CScreensaver3dclock::CScreensaver3dclock()
   : m_speed(100)
   , m_showFlame(true)
   , m_showSpheres(true)
+  , m_showReflections(false)
   , m_flameFps(30)
   , m_vbo(0)
   , m_flameTex(0)
@@ -110,6 +111,7 @@ CScreensaver3dclock::get_settings() {
 	m_speed = kodi::addon::GetSettingInt("speed");
 	m_showFlame = kodi::addon::GetSettingBoolean("flame");
 	m_showSpheres = kodi::addon::GetSettingBoolean("spheres");
+	m_showReflections = kodi::addon::GetSettingBoolean("reflections");
 	m_flameFps = kodi::addon::GetSettingInt("flame_fps");
 
 	if (0 == m_speed)
@@ -117,9 +119,9 @@ CScreensaver3dclock::get_settings() {
 	if (0 == m_flameFps)
 		m_flameFps = 30;
 
-	kodi::Log(ADDON_LOG_DEBUG, "%s: speed: %u%% flame: %s spheres: %s flame fps: %u",
-		__func__, m_speed, m_showFlame ? "yes" : "no", m_showSpheres ? "yes" : "no",
-		m_flameFps);
+	kodi::Log(ADDON_LOG_DEBUG, "%s: speed: %u%% flame: %s flame fps: %u spheres: %s reflections: %s",
+		__func__, m_speed, m_showFlame ? "yes" : "no", m_flameFps, m_showSpheres ? "yes" : "no",
+		m_showReflections ? "yes" : "no");
 }
 
 bool
@@ -131,6 +133,7 @@ CScreensaver3dclock::prepare_gl() {
 		return (false);
 
 	cpu_build_cube_mesh(m_cubeMesh);
+	cpu_build_cube_reflection_mesh(m_cubeReflectionMesh);
 	cpu_build_sphere_mesh(m_sphereMesh);
 	cpu_build_flame_quad(m_flameQuadMesh,
 		(Height() > 0) ? ((float)Width() / (float)Height()) : 1.0f);
@@ -191,6 +194,7 @@ CScreensaver3dclock::release_gl() {
 	glBindTexture(GL_TEXTURE_2D, 0);
 
 	m_cubeMesh.clear();
+	m_cubeReflectionMesh.clear();
 	m_flameQuadMesh.clear();
 	m_sphereMesh.clear();
 }
@@ -409,8 +413,10 @@ CScreensaver3dclock::Render() {
 	save_gl_state(&state);
 
 	/************************* Render to texture *******************/
-	/* Flame updating, throttled to the configured fps. */
-	if (m_showFlame && cur_time_ms >= m_nextFlameMs) {
+	/* Flame updating, throttled to the configured fps. The field is generated when
+	 * the flame is shown or when the flame reflections are shown, the reflections
+	 * read this texture too. */
+	if ((m_showFlame || m_showReflections) && cur_time_ms >= m_nextFlameMs) {
 		cpu_flame_update(&m_cpu);
 		glBindTexture(GL_TEXTURE_2D, m_flameTex);
 		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, FLAME_WIDTH, FLAME_HEIGHT, GL_RGB,
@@ -486,6 +492,22 @@ CScreensaver3dclock::Render() {
 		modelView = glm::rotate(modelView, glm::radians(m_cubes[i].angle_x),
 			glm::vec3(0.0f, 1.0f, 0.0f));
 		draw_batch(GL_TRIANGLES, m_cubeMesh, modelView, m_cubes[i].texture, true, true);
+	}
+
+	/* Drawing flame reflections on cube edges, the '#if 0' block of the original
+	 * program: the cubes are drawn once more with the same geometry and the same
+	 * rotations, but textured with a small area of the flame texture and with the
+	 * reflection color, so the flame shows through the cube faces. */
+	if (m_showReflections) {
+		for (i = 0; i < CUBES_COUNT; i ++) {
+			modelView = glm::translate(m_viewMatrix,
+				glm::vec3(m_cubes[i].x, m_cubes[i].y, range_z));
+			modelView = glm::rotate(modelView, glm::radians(m_cubes[i].angle_y),
+				glm::vec3(1.0f, 0.0f, 0.0f));
+			modelView = glm::rotate(modelView, glm::radians(m_cubes[i].angle_x),
+				glm::vec3(0.0f, 1.0f, 0.0f));
+			draw_batch(GL_TRIANGLES, m_cubeReflectionMesh, modelView, m_flameTex, true, true);
+		}
 	}
 
 	/* Drawing spheres between cubes. */
