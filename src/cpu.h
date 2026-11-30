@@ -44,13 +44,21 @@
 #define LINE_CONST		0.8f
 
 /* Camera of the original program:
- *   gluPerspective(50, aspect, 0.5, 500)
- *   gluLookAt(0, 0, 6, 0, 0, 0, 0, 1, 0)
+ *
+ *	gluPerspective(50, aspect, 0.5, 500)
+ *	gluLookAt(0, 0, 6, 0, 0, 0, 0, 1, 0);
+ *	glLoadIdentity();	<-- cancels the gluLookAt() above!
+ *
+ * So the modelview of the original program is identity when the scene is drawn:
+ * the eye stays at the origin, the flame quad is 10 units in front of the eye
+ * (glTranslatef(0, 0, -10)) and fills the whole screen, the cubes are 5.5 units
+ * in front of the eye. Keep the view matrix as identity, applying the gluLookAt()
+ * here moves everything 6 units away: cubes become half the size and the flame
+ * no more covers the screen.
  */
 #define CAMERA_FOV_DEG		50.0f
 #define CAMERA_NEAR		0.5f
 #define CAMERA_FAR		500.0f
-#define CAMERA_EYE_Z		6.0f
 
 /* Light parameters of the original fixed function pipeline */
 static const float light0Diffuse[3] = { 1.0f, 1.0f, 1.0f };
@@ -97,7 +105,10 @@ typedef struct vertex_s {
 
 static const color_t colorBackground = { 0.0f, 0.1f, 0.1f, 0.9f };
 static const color_t colorBorder = { 0.1f, 0.1f, 1.0f, 0.9f };
-static const color_t colorTriangles = { 1.0f, 0.9f, 0.1f, 0.7f };
+/* corner triangles: the original program does not change the color between the
+ * borders and the corner triangles, they are drawn with the border color; only
+ * the octagon line is yellow */
+static const color_t colorTriangles = { 0.1f, 0.1f, 1.0f, 0.9f };
 static const color_t colorLine = { 1.0f, 0.9f, 0.1f, 0.7f };
 static const color_t colorGlyph = { 1.0f, 1.0f, 1.0f, 0.9f };
 static const color_t colorCube = { 1.0f, 1.0f, 1.0f, 1.0f };

@@ -348,7 +348,7 @@ cpu_face_compose(cpu_ctx_t *ctx, uint32_t value) {
 	digits[0] = (uint8_t)(value / 10);
 	digits[1] = (uint8_t)(value % 10);
 
-	/* Background quad, borders and triangles are drawn without blending */
+	/* Background quad, borders and corner triangles are drawn without blending */
 	raster_rect(ctx, buf, (int)faceBackgroundRect[0], (int)faceBackgroundRect[1],
 		(int)faceBackgroundRect[2], (int)faceBackgroundRect[3], colorBackground, false);
 
@@ -361,6 +361,8 @@ cpu_face_compose(cpu_ctx_t *ctx, uint32_t value) {
 	raster_rect(ctx, buf, (int)faceTopRect[0], (int)faceTopRect[1],
 		(int)faceTopRect[2], (int)faceTopRect[3], colorBorder, false);
 
+	/* corner triangles, in the original program they are drawn right after the
+	 * borders without changing the color, so they get the border color */
 	for (i = 0; i < nitems(faceTriangles); i ++) {
 		raster_triangle(ctx, buf, &faceTriangles[i][0], &faceTriangles[i][2],
 			&faceTriangles[i][4], colorTriangles, false);

@@ -449,15 +449,20 @@ CScreensaver3dclock::Render() {
 		}
 	}
 
-	/* gluPerspective(50, aspect, 0.5, 500) + gluLookAt(0, 0, 6, 0, 0, 0, 0, 1, 0) */
+	/* gluPerspective(50, aspect, 0.5, 500) and the modelview left as identity:
+	 * the glLoadIdentity() right after its gluLookAt() cancels the look at, so
+	 * the eye of the original program stays at the origin. */
 	m_projMatrix = glm::perspective(glm::radians(CAMERA_FOV_DEG), aspect, CAMERA_NEAR, CAMERA_FAR);
-	m_viewMatrix = glm::lookAt(glm::vec3(0.0f, 0.0f, CAMERA_EYE_Z), glm::vec3(0.0f, 0.0f, 0.0f),
-		glm::vec3(0.0f, 1.0f, 0.0f));
+	m_viewMatrix = glm::mat4(1.0f);
 
 	EnableShader();
 
 	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	/* the original program sets the viewport to the whole window before drawing,
+	 * in Kodi it is the whole screen - do the same, the state is restored back
+	 * at the end of Render() */
+	glViewport(0, 0, (GLsizei)Width(), (GLsizei)Height());
 
 	glEnable(GL_BLEND);
 	glDisable(GL_DEPTH_TEST);
