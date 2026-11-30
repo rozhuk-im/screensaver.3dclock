@@ -441,7 +441,13 @@ cpu_build_flame_quad(std::vector<vertex_t> &mesh, float aspect) {
 /* Spheres between cubes, replaces gluSphere() of the original program */
 void
 cpu_build_sphere_mesh(std::vector<vertex_t> &mesh) {
-	static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+	/* winding must match the outward (radial) normals, as gluSphere() does: with
+	 * the {lat0,lon0} {lat0,lon1} {lat1,lon1} {lat1,lon0} quad order the two
+	 * triangles of the quad are (0,3,2) and (0,2,1). A reversed winding would
+	 * make the visible hemisphere back facing and the shader would flip its
+	 * normals (two sided lighting), so every pixel would get ndl = 0 and the
+	 * sphere would look like a flat circle painted with ambient only. */
+	static const int idx[6] = { 0, 3, 2, 0, 2, 1 };
 	const float step_lat = (float)(M_PI / SPHERE_STACKS);
 	const float step_lon = (float)(2.0 * M_PI / SPHERE_SLICES);
 

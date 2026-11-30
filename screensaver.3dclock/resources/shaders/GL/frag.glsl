@@ -28,10 +28,9 @@ void main()
 
   if (u_lighting)
   {
+    /* GL_LIGHT_MODEL_TWO_SIDE is GL_FALSE in the original program, so the normal
+     * is not reversed for back facing polygons */
     n = normalize(v_normal);
-    /* two sided lighting, same as GL_LIGHT_MODEL_TWO_SIDE of the original code */
-    if (!gl_FrontFacing)
-      n = -n;
     ndl = max(0.0, dot(n, normalize(u_lightDirection)));
     color.rgb = v_color.rgb * (u_globalAmbient + u_lightAmbient + u_lightDiffuse * ndl);
   }
