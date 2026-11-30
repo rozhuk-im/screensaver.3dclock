@@ -71,11 +71,13 @@ private:
   uint32_t m_speed;			/* percent of the original rotation speed */
   bool m_showFlame;
   bool m_showSpheres;
+  bool m_showReflections;
   uint32_t m_flameFps;
 
   cpu_ctx_t m_cpu;
   cube_state_t m_cubes[CUBES_COUNT];
   std::vector<vertex_t> m_cubeMesh;
+  std::vector<vertex_t> m_cubeReflectionMesh;
   std::vector<vertex_t> m_flameQuadMesh;
   std::vector<vertex_t> m_sphereMesh;
 

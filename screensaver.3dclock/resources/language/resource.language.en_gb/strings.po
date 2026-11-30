@@ -45,3 +45,7 @@ msgstr ""
 msgctxt "#30013"
 msgid "Show spheres"
 msgstr ""
+
+msgctxt "#30014"
+msgid "Show flame reflections on cube edges"
+msgstr ""

@@ -114,6 +114,9 @@ static const color_t colorGlyph = { 1.0f, 1.0f, 1.0f, 0.9f };
 static const color_t colorCube = { 1.0f, 1.0f, 1.0f, 1.0f };
 static const color_t colorSphere = { 0.4f, 0.2f, 0.2f, 1.0f };
 static const color_t colorFlame = { 1.0f, 1.0f, 1.0f, 0.9f };
+/* color of the flame reflections on cube edges, see the disabled
+ * 'Drawing flame reflections on cube edges.' block of the original program */
+static const color_t colorReflection = { 0.3f, 0.0f, 0.0f, 0.5f };
 
 /*
  * Cube faces copied from the original program: position, normal and texture
@@ -171,6 +174,33 @@ static const cube_face_t cube_faces[6] = {
 		{ { 0.0f, 0.0f }, { 512.0f, 0.0f },
 		  { 512.0f, 512.0f }, { 0.0f, 512.0f } }
 	}
+};
+
+/*
+ * Texture coordinates of the 'Drawing flame reflections on cube edges.' block of
+ * the original program (the block is disabled there by '#if 0'). The original
+ * program addresses the flame texture in pixels and samples the area between
+ * (BITMAP_WIDTH / 16, BITMAP_HEIGHT / 16) and (BITMAP_WIDTH / 8, BITMAP_HEIGHT / 8),
+ * that is 32..64 pixels of the 512x512 face texture grid. Faces and vertices are
+ * listed in the same order as cube_faces[] above, so the cube geometry can be
+ * reused for this pass.
+ */
+#define REF_TEX_LO		32.0f	/* BITMAP_WIDTH / 16, BITMAP_HEIGHT / 16 */
+#define REF_TEX_HI		64.0f	/* BITMAP_WIDTH / 8, BITMAP_HEIGHT / 8 */
+
+static const float cube_reflection_tex[6][4][2] = {
+	{ { REF_TEX_HI, REF_TEX_LO }, { REF_TEX_HI, REF_TEX_HI },
+	  { REF_TEX_LO, REF_TEX_HI }, { REF_TEX_LO, REF_TEX_LO } },	/* front */
+	{ { REF_TEX_LO, REF_TEX_LO }, { REF_TEX_HI, REF_TEX_LO },
+	  { REF_TEX_HI, REF_TEX_HI }, { REF_TEX_LO, REF_TEX_HI } },	/* back */
+	{ { REF_TEX_LO, REF_TEX_LO }, { REF_TEX_HI, REF_TEX_LO },
+	  { REF_TEX_HI, REF_TEX_HI }, { REF_TEX_LO, REF_TEX_HI } },	/* top */
+	{ { REF_TEX_HI, REF_TEX_HI }, { REF_TEX_LO, REF_TEX_HI },
+	  { REF_TEX_LO, REF_TEX_LO }, { REF_TEX_HI, REF_TEX_LO } },	/* bottom */
+	{ { REF_TEX_HI, REF_TEX_HI }, { REF_TEX_LO, REF_TEX_HI },
+	  { REF_TEX_LO, REF_TEX_LO }, { REF_TEX_HI, REF_TEX_LO } },	/* right */
+	{ { REF_TEX_LO, REF_TEX_HI }, { REF_TEX_LO, REF_TEX_LO },
+	  { REF_TEX_HI, REF_TEX_LO }, { REF_TEX_HI, REF_TEX_HI } }	/* left */
 };
 
 /*
@@ -263,5 +293,6 @@ uint8_t *cpu_face_compose(cpu_ctx_t *ctx, uint32_t value);
 
 /* Geometry, texture coordinates are normalized and colors are baked in */
 void cpu_build_cube_mesh(std::vector<vertex_t> &mesh);
+void cpu_build_cube_reflection_mesh(std::vector<vertex_t> &mesh);
 void cpu_build_flame_quad(std::vector<vertex_t> &mesh, float aspect);
 void cpu_build_sphere_mesh(std::vector<vertex_t> &mesh);

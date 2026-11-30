@@ -486,3 +486,31 @@ cpu_build_sphere_mesh(std::vector<vertex_t> &mesh) {
 		}
 	}
 }
+
+/*
+ * Geometry of the 'Drawing flame reflections on cube edges.' block of the
+ * original program (it is disabled there by '#if 0'): the same cube geometry as
+ * cpu_build_cube_mesh(), but textured with the small area of the flame texture
+ * from cube_reflection_tex[] and drawn with the reflection color.
+ */
+void
+cpu_build_cube_reflection_mesh(std::vector<vertex_t> &mesh) {
+	static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+
+	mesh.clear();
+
+	for (size_t f = 0; f < nitems(cube_faces); f ++) {
+		for (int k = 0; k < 6; k ++) {
+			const int i = idx[k];
+			vertex_t v;
+
+			memcpy(v.pos, cube_faces[f].pos[i], sizeof(v.pos));
+			memcpy(v.normal, cube_faces[f].normal, sizeof(v.normal));
+			memcpy(v.color, &colorReflection, sizeof(v.color));
+			v.tex[0] = cube_reflection_tex[f][i][0] * (1.0f / FLAME_WIDTH);
+			v.tex[1] = cube_reflection_tex[f][i][1] * (1.0f / FLAME_HEIGHT);
+
+			mesh.push_back(v);
+		}
+	}
+}

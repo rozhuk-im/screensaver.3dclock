@@ -32,6 +32,10 @@
           <default>true</default>
           <control type="toggle" />
         </setting>
+        <setting id="reflections" type="boolean" label="30014">
+          <default>false</default>
+          <control type="toggle" />
+        </setting>
       </group>
     </category>
   </section>
