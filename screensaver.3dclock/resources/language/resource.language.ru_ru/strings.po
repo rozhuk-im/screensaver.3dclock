@@ -49,3 +49,25 @@ msgstr "Показывать шары"
 msgctxt "#30014"
 msgid "Show flame reflections on cube edges"
 msgstr "Показывать отражения пламени на гранях кубов"
+
+msgctxt "#30015"
+msgid "Antialiasing (post process)"
+msgstr "Сглаживание (пост-обработка)"
+
+msgctxt "#30016"
+msgid "Analytic edge antialiasing (no post process)"
+msgstr "Аналитическое сглаживание рёбер (без пост-обработки)"
+
+# Labels of the options of the 'antialiasing' setting
+
+msgctxt "#30800"
+msgid "Off"
+msgstr "Выключено"
+
+msgctxt "#30801"
+msgid "FXAA"
+msgstr "FXAA"
+
+msgctxt "#30802"
+msgid "Supersampling 2x"
+msgstr "Суперсэмплинг 2x"

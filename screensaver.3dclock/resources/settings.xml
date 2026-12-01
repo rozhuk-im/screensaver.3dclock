@@ -36,6 +36,21 @@
           <default>false</default>
           <control type="toggle" />
         </setting>
+        <setting id="antialiasing" type="integer" label="30015">
+          <default>0</default>
+          <constraints>
+            <options>
+              <option label="30800">0</option> <!-- off -->
+              <option label="30801">1</option> <!-- fxaa -->
+              <option label="30802">2</option> <!-- supersampling 2x -->
+            </options>
+          </constraints>
+          <control type="spinner" format="integer"/>
+        </setting>
+        <setting id="edge_aa" type="boolean" label="30016">
+          <default>false</default>
+          <control type="toggle" />
+        </setting>
       </group>
     </category>
   </section>
