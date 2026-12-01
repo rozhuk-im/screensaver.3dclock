@@ -101,6 +101,7 @@ typedef struct vertex_s {
 	float normal[3];
 	float color[4];
 	float tex[2];
+	float bary[3]; /* barycentric attribute of the triangle, see cpu.cpp */
 } vertex_t;
 
 static const color_t colorBackground = { 0.0f, 0.1f, 0.1f, 0.9f };
@@ -296,3 +297,6 @@ void cpu_build_cube_mesh(std::vector<vertex_t> &mesh);
 void cpu_build_cube_reflection_mesh(std::vector<vertex_t> &mesh);
 void cpu_build_flame_quad(std::vector<vertex_t> &mesh, float aspect);
 void cpu_build_sphere_mesh(std::vector<vertex_t> &mesh);
+/* fullscreen quad of the post process pass, positions are normalized device
+ * coordinates and texture coordinates map 1:1 */
+void cpu_build_post_quad(std::vector<vertex_t> &mesh);

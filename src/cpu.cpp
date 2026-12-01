@@ -391,6 +391,26 @@ cpu_face_compose(cpu_ctx_t *ctx, uint32_t value) {
 // Geometry, texture coordinates are normalized and colors are baked in,
 // see the drawing code of the original program
 
+/*
+ * Barycentric attribute of every vertex, see vertex_t::bary in src/cpu.h and the
+ * 'u_edge_aa' branch of the shaders. The shader measures the distance to the border
+ * of the quad a triangle belongs to as min(bary[0], bary[1]), so the two vertices of
+ * the quad diagonal get the slots 0 and 1 and the apex of each triangle gets the slot
+ * 2: the diagonal never becomes the minimum and stays invisible, only the real quad
+ * borders get the smooth one pixel wide coverage ramp.
+ *
+ * The table matches the quad index orders used by the builders below, {0,1,2 / 0,2,3}
+ * and {0,3,2 / 0,2,1}: in both of them the diagonal of the first triangle is held by
+ * the positions 0 and 2, and the diagonal of the second one by the positions 0 and 1.
+ */
+static const int barySlot[6] = { 0, 2, 1, 0, 1, 2 };
+
+static void
+vertex_set_bary(vertex_t *v, int slot) {
+
+	memset(v->bary, 0x00, sizeof(v->bary));
+	v->bary[slot] = 1.0f;
+}
 void
 cpu_build_cube_mesh(std::vector<vertex_t> &mesh) {
 	static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
@@ -407,6 +427,7 @@ cpu_build_cube_mesh(std::vector<vertex_t> &mesh) {
 			memcpy(v.color, &colorCube, sizeof(v.color));
 			v.tex[0] = cube_faces[f].tex[i][0] * TEX_SCALE;
 			v.tex[1] = cube_faces[f].tex[i][1] * TEX_SCALE;
+			vertex_set_bary(&v, barySlot[k]);
 
 			mesh.push_back(v);
 		}
@@ -433,6 +454,7 @@ cpu_build_flame_quad(std::vector<vertex_t> &mesh, float aspect) {
 		memcpy(v.color, &colorFlame, sizeof(v.color));
 		v.tex[0] = flameQuadTex[i][0] * (1.0f / FLAME_WIDTH);
 		v.tex[1] = flameQuadTex[i][1] * (1.0f / FLAME_HEIGHT);
+		vertex_set_bary(&v, barySlot[k]);
 
 		mesh.push_back(v);
 	}
@@ -480,6 +502,7 @@ cpu_build_sphere_mesh(std::vector<vertex_t> &mesh) {
 				memcpy(v.color, &colorSphere, sizeof(v.color));
 				v.tex[0] = 0.0f;
 				v.tex[1] = 0.0f;
+				vertex_set_bary(&v, barySlot[k]);
 
 				mesh.push_back(v);
 			}
@@ -509,8 +532,45 @@ cpu_build_cube_reflection_mesh(std::vector<vertex_t> &mesh) {
 			memcpy(v.color, &colorReflection, sizeof(v.color));
 			v.tex[0] = cube_reflection_tex[f][i][0] * (1.0f / FLAME_WIDTH);
 			v.tex[1] = cube_reflection_tex[f][i][1] * (1.0f / FLAME_HEIGHT);
+			vertex_set_bary(&v, barySlot[k]);
 
 			mesh.push_back(v);
 		}
+	}
+}
+
+/*
+ * Fullscreen quad of the post process pass. The render target and the framebuffer
+ * of Kodi have their origin at the lower left corner, so the pass is a plain copy
+ * without any flipping and the quad is given in normalized device coordinates.
+ */
+void
+cpu_build_post_quad(std::vector<vertex_t> &mesh) {
+	static const int idx[6] = { 0, 3, 2, 0, 2, 1 }; /* counter clockwise, as cpu_build_sphere_mesh() */
+	static const float pos[4][2] = {
+		{ -1.0f, -1.0f }, { -1.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, -1.0f }
+	};
+	static const float tex[4][2] = {
+		{ 0.0f, 0.0f }, { 0.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f }
+	};
+
+	mesh.clear();
+
+	for (int k = 0; k < 6; k ++) {
+		const int i = idx[k];
+		vertex_t v;
+
+		v.pos[0] = pos[i][0];
+		v.pos[1] = pos[i][1];
+		v.pos[2] = 0.0f;
+		v.normal[0] = 0.0f;
+		v.normal[1] = 0.0f;
+		v.normal[2] = 1.0f;
+		memcpy(v.color, &colorCube, sizeof(v.color));
+		v.tex[0] = tex[i][0];
+		v.tex[1] = tex[i][1];
+		vertex_set_bary(&v, barySlot[k]);
+
+		mesh.push_back(v);
 	}
 }

@@ -75,14 +75,19 @@ CScreensaver3dclock::CScreensaver3dclock()
   , m_showSpheres(true)
   , m_showReflections(false)
   , m_flameFps(30)
+  , m_aaMode(AA_OFF)
+  , m_edgeAA(false)
   , m_vbo(0)
   , m_flameTex(0)
+  , m_postVbo(0)
+  , m_rtLogged(false)
   , m_uProjMatrix(-1)
   , m_uModelViewMatrix(-1)
   , m_uNormalMatrix(-1)
   , m_uTexture(-1)
   , m_uTexturing(-1)
   , m_uLighting(-1)
+  , m_uEdgeAA(-1)
   , m_uLightDirection(-1)
   , m_uLightAmbient(-1)
   , m_uLightDiffuse(-1)
@@ -91,10 +96,12 @@ CScreensaver3dclock::CScreensaver3dclock()
   , m_aNormal(-1)
   , m_aColor(-1)
   , m_aTexcoord(-1)
+  , m_aBary(-1)
   , m_projMatrix(glm::mat4(1.0f))
   , m_viewMatrix(glm::mat4(1.0f))
   , m_prevTimeMs(0)
   , m_nextFlameMs(0)
+  , m_aspect(1.0f)
   , m_glReady(false) {
 
 	m_cpu = cpu_ctx_t{};
@@ -113,15 +120,19 @@ CScreensaver3dclock::get_settings() {
 	m_showSpheres = kodi::addon::GetSettingBoolean("spheres");
 	m_showReflections = kodi::addon::GetSettingBoolean("reflections");
 	m_flameFps = kodi::addon::GetSettingInt("flame_fps");
+	m_aaMode = kodi::addon::GetSettingInt("antialiasing");
+	m_edgeAA = kodi::addon::GetSettingBoolean("edge_aa");
 
 	if (0 == m_speed)
 		m_speed = 100;
 	if (0 == m_flameFps)
 		m_flameFps = 30;
+	if (m_aaMode > AA_SSAA2X)
+		m_aaMode = AA_OFF;	/* a damaged settings file should not break the scene */
 
-	kodi::Log(ADDON_LOG_DEBUG, "%s: speed: %u%% flame: %s flame fps: %u spheres: %s reflections: %s",
+	kodi::Log(ADDON_LOG_DEBUG, "%s: speed: %u%% flame: %s flame fps: %u spheres: %s reflections: %s antialiasing: %u edge aa: %s",
 		__func__, m_speed, m_showFlame ? "yes" : "no", m_flameFps, m_showSpheres ? "yes" : "no",
-		m_showReflections ? "yes" : "no");
+		m_showReflections ? "yes" : "no", m_aaMode, m_edgeAA ? "yes" : "no");
 }
 
 bool
@@ -135,12 +146,23 @@ CScreensaver3dclock::prepare_gl() {
 	cpu_build_cube_mesh(m_cubeMesh);
 	cpu_build_cube_reflection_mesh(m_cubeReflectionMesh);
 	cpu_build_sphere_mesh(m_sphereMesh);
-	cpu_build_flame_quad(m_flameQuadMesh,
-		(Height() > 0) ? ((float)Width() / (float)Height()) : 1.0f);
+	m_aspect = (Height() > 0) ? ((float)Width() / (float)Height()) : 1.0f;
+	cpu_build_flame_quad(m_flameQuadMesh, m_aspect);
+	cpu_build_post_quad(m_postQuadMesh);
 
 	/* Vertex buffer, big enough for the largest batch */
 	if (0 == m_vbo)
 		glGenBuffers(1, &m_vbo);
+
+	/* Vertex buffer of the fullscreen quad of the post process pass, it is uploaded
+	 * once and is not part of the per batch uploads of draw_batch() */
+	if (0 == m_postVbo && !m_postQuadMesh.empty()) {
+		glGenBuffers(1, &m_postVbo);
+		glBindBuffer(GL_ARRAY_BUFFER, m_postVbo);
+		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(m_postQuadMesh.size() * sizeof(vertex_t)),
+			m_postQuadMesh.data(), GL_STATIC_DRAW);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+	}
 
 	/* Textures */
 	glEnable(GL_TEXTURE_2D);
@@ -180,6 +202,15 @@ CScreensaver3dclock::release_gl() {
 	}
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 
+	glBindBuffer(GL_ARRAY_BUFFER, m_postVbo);
+	if (0 != m_postVbo) {
+		glDeleteBuffers(1, &m_postVbo);
+		m_postVbo = 0;
+	}
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+	release_rt();
+
 	if (0 != m_flameTex) {
 		glDeleteTextures(1, &m_flameTex);
 		m_flameTex = 0;
@@ -197,6 +228,7 @@ CScreensaver3dclock::release_gl() {
 	m_cubeReflectionMesh.clear();
 	m_flameQuadMesh.clear();
 	m_sphereMesh.clear();
+	m_postQuadMesh.clear();
 }
 
 void
@@ -206,6 +238,8 @@ CScreensaver3dclock::setup_vertex_attributes(void) {
 	glEnableVertexAttribArray(m_aNormal);
 	glEnableVertexAttribArray(m_aColor);
 	glEnableVertexAttribArray(m_aTexcoord);
+	if (m_aBary >= 0)
+		glEnableVertexAttribArray(m_aBary);
 
 	glVertexAttribPointer(m_aPosition, 3, GL_FLOAT, GL_FALSE, sizeof(vertex_t),
 		BUFFER_OFFSET(offsetof(vertex_t, pos)));
@@ -215,11 +249,16 @@ CScreensaver3dclock::setup_vertex_attributes(void) {
 		BUFFER_OFFSET(offsetof(vertex_t, color)));
 	glVertexAttribPointer(m_aTexcoord, 2, GL_FLOAT, GL_FALSE, sizeof(vertex_t),
 		BUFFER_OFFSET(offsetof(vertex_t, tex)));
+	if (m_aBary >= 0)
+		glVertexAttribPointer(m_aBary, 3, GL_FLOAT, GL_FALSE, sizeof(vertex_t),
+			BUFFER_OFFSET(offsetof(vertex_t, bary)));
 }
 
 void
 CScreensaver3dclock::release_vertex_attributes(void) {
 
+	if (m_aBary >= 0)
+		glDisableVertexAttribArray(m_aBary);
 	glDisableVertexAttribArray(m_aTexcoord);
 	glDisableVertexAttribArray(m_aColor);
 	glDisableVertexAttribArray(m_aNormal);
@@ -265,6 +304,7 @@ CScreensaver3dclock::save_gl_state(gl_state_t *state) {
 	glGetIntegerv(GL_BLEND_SRC_RGB, &state->blendSrcRGB);
 	glGetIntegerv(GL_BLEND_DST_RGB, &state->blendDstRGB);
 	glGetIntegerv(GL_DEPTH_FUNC, &state->depthFunc);
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &state->framebufferBinding);
 	state->blend = (glIsEnabled(GL_BLEND) != GL_FALSE);
 	state->depthTest = (glIsEnabled(GL_DEPTH_TEST) != GL_FALSE);
 	state->cullFace = (glIsEnabled(GL_CULL_FACE) != GL_FALSE);
@@ -308,6 +348,7 @@ CScreensaver3dclock::restore_gl_state(const gl_state_t *state) {
 
 	glActiveTexture((GLenum)(GL_TEXTURE0 + state->activeTexture));
 	glViewport(state->viewport[0], state->viewport[1], state->viewport[2], state->viewport[3]);
+	glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)state->framebufferBinding);
 }
 
 ////////////////////////////////////////////////////////////////////////////
@@ -322,6 +363,7 @@ CScreensaver3dclock::OnCompiledAndLinked() {
 	m_uTexture = glGetUniformLocation(ProgramHandle(), "u_texture");
 	m_uTexturing = glGetUniformLocation(ProgramHandle(), "u_texturing");
 	m_uLighting = glGetUniformLocation(ProgramHandle(), "u_lighting");
+	m_uEdgeAA = glGetUniformLocation(ProgramHandle(), "u_edge_aa");
 	m_uLightDirection = glGetUniformLocation(ProgramHandle(), "u_lightDirection");
 	m_uLightAmbient = glGetUniformLocation(ProgramHandle(), "u_lightAmbient");
 	m_uLightDiffuse = glGetUniformLocation(ProgramHandle(), "u_lightDiffuse");
@@ -330,6 +372,7 @@ CScreensaver3dclock::OnCompiledAndLinked() {
 	m_aNormal = glGetAttribLocation(ProgramHandle(), "a_normal");
 	m_aColor = glGetAttribLocation(ProgramHandle(), "a_color");
 	m_aTexcoord = glGetAttribLocation(ProgramHandle(), "a_texcoord");
+	m_aBary = glGetAttribLocation(ProgramHandle(), "a_bary");
 }
 
 bool
@@ -345,6 +388,11 @@ CScreensaver3dclock::OnEnabled() {
 	glUniform3fv(m_uLightDiffuse, 1, light0Diffuse);
 	glUniform3fv(m_uGlobalAmbient, 1, lightGlobalAmbient);
 
+	/* analytic edge antialiasing, see edge_coverage() of the shaders; the location is
+	 * -1 when the shader was compiled without GL_OES_standard_derivatives */
+	if (m_uEdgeAA >= 0)
+		glUniform1i(m_uEdgeAA, (m_edgeAA) ? 1 : 0);
+
 	return (true);
 }
 
@@ -354,6 +402,8 @@ CScreensaver3dclock::OnEnabled() {
 bool
 CScreensaver3dclock::Start() {
 
+	m_rtLogged = false;	/* the reasons below are checked on every frame, logged once per run */
+
 	if (!LoadShaderFiles(SHADER_PATH("vert.glsl"), SHADER_PATH("frag.glsl"))) {
 		kodi::Log(ADDON_LOG_ERROR, "%s: failed to load GL shaders", __func__);
 		return (false);
@@ -361,6 +411,17 @@ CScreensaver3dclock::Start() {
 	if (!CompileAndLink()) {
 		kodi::Log(ADDON_LOG_ERROR, "%s: failed to compile and link GL shaders", __func__);
 		return (false);
+	}
+
+	/* the shader of the post process pass is only needed when the post process pass is
+	 * used; when it can not be compiled the scene is drawn without it */
+	if (AA_OFF != m_aaMode) {
+		if (!m_postShader.LoadShaderFiles(SHADER_PATH("post_vert.glsl"), SHADER_PATH("post_frag.glsl"))
+			|| !m_postShader.CompileAndLink()) {
+			kodi::Log(ADDON_LOG_INFO, "%s: failed to load the post process shader, antialiasing"
+				" is disabled", __func__);
+			m_aaMode = AA_OFF;
+		}
 	}
 
 	if (!prepare_gl()) {
@@ -405,12 +466,34 @@ CScreensaver3dclock::Render() {
 	uint32_t time_val[CUBES_COUNT];
 	float rotation_delta;
 	glm::mat4 modelView;
+	uint32_t scale = 1;
+	uint32_t postMode = POST_MODE_COPY;
+	bool usePost = false;
 	size_t i;
 
 	if (!m_glReady)
 		return;
 
 	save_gl_state(&state);
+
+	/*
+	 * Post process modes are mutually exclusive, they only decide what the render target
+	 * of the scene is: FXAA reads a target of the screen size, supersampling a double
+	 * sized one, and the copy mode is used when the renderer can not do what was asked
+	 * for. The render system of Kodi creates its own framebuffer without multisample
+	 * buffers, so MSAA is not possible on it. The analytic edge antialiasing is not part
+	 * of this choice: it is done in the shaders of the scene and works on top of all
+	 * modes, including on the direct path without a render target.
+	 *
+	 * The state of Kodi is saved before the render target is created, ensure_rt() binds
+	 * textures and framebuffers itself and the post process pass has to be drawn into
+	 * the framebuffer of Kodi, not into the render target.
+	 */
+	if (AA_OFF != m_aaMode) {
+		scale = rt_scale(m_aaMode, Width(), Height());
+		postMode = (AA_SSAA2X == m_aaMode && 1 < scale) ? POST_MODE_BOX2X : POST_MODE_FXAA;
+		usePost = ensure_rt(Width() * scale, Height() * scale);
+	}
 
 	/************************* Render to texture *******************/
 	/* Flame updating, throttled to the configured fps. The field is generated when
@@ -461,14 +544,31 @@ CScreensaver3dclock::Render() {
 	m_projMatrix = glm::perspective(glm::radians(CAMERA_FOV_DEG), aspect, CAMERA_NEAR, CAMERA_FAR);
 	m_viewMatrix = glm::mat4(1.0f);
 
+	/* the geometry of the flame quad depends on the aspect, it is built once on the
+	 * start and rebuilt here when the resolution changed */
+	if (aspect != m_aspect) {
+		m_aspect = aspect;
+		cpu_build_flame_quad(m_flameQuadMesh, m_aspect);
+	}
+
 	EnableShader();
 
-	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	/* the original program sets the viewport to the whole window before drawing,
 	 * in Kodi it is the whole screen - do the same, the state is restored back
-	 * at the end of Render() */
-	glViewport(0, 0, (GLsizei)Width(), (GLsizei)Height());
+	 * at the end of Render(); when a post process pass is used, the whole render
+	 * target is drawn into */
+	if (usePost) {
+		glBindFramebuffer(GL_FRAMEBUFFER, m_rt.fbo);
+		glViewport(0, 0, (GLsizei)m_rt.width, (GLsizei)m_rt.height);
+	} else {
+		glViewport(0, 0, (GLsizei)Width(), (GLsizei)Height());
+	}
+
+	/* the clear belongs after the framebuffer binding: with a post process pass the
+	 * scene is drawn into the render target, and it is that target which has to be
+	 * cleared here, not the framebuffer of Kodi */
+	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
 	glEnable(GL_BLEND);
 	glDisable(GL_DEPTH_TEST);
@@ -522,7 +622,213 @@ CScreensaver3dclock::Render() {
 	}
 
 	DisableShader();
+
+	if (usePost)
+		draw_post_pass(&state, postMode);
+
 	restore_gl_state(&state);
+}
+
+/*
+ * Largest supersampling factor which fits into the limits of the renderer, 1 when the
+ * mode does not need a bigger target or when the bigger target does not fit into the
+ * maximum texture or renderbuffer size.
+ */
+uint32_t
+CScreensaver3dclock::rt_scale(uint32_t mode, uint32_t width, uint32_t height) {
+	GLint maxTex = 0;
+	GLint maxRb = 0;
+
+	if (AA_SSAA2X != mode || 0 == width || 0 == height)
+		return (1);
+
+	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+	glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRb);
+	if ((GLint)(width * 2) > maxTex || (GLint)(height * 2) > maxTex
+		|| (GLint)(width * 2) > maxRb || (GLint)(height * 2) > maxRb) {
+		/* the size is checked on every frame, report it once per run */
+		if (!m_rtLogged) {
+			m_rtLogged = true;
+			kodi::Log(ADDON_LOG_INFO, "%s: %ux%u does not fit into the maximum texture size (%d)"
+				" or the maximum renderbuffer size (%d), using FXAA instead",
+				__func__, width * 2, height * 2, maxTex, maxRb);
+		}
+		return (1);
+	}
+
+	return (2);
+}
+
+/*
+ * Create the offscreen render target of the post process pass, recreate it when its
+ * size changed. Returns false when the target can not be used, the scene is drawn
+ * directly into the framebuffer of Kodi in that case.
+ */
+bool
+CScreensaver3dclock::ensure_rt(uint32_t width, uint32_t height) {
+	/* GL 3.0 and OpenGL ES 3.0 do not filter textures with an unsized internal format */
+#if defined(HAS_GL) || (defined(HAS_GLES) && HAS_GLES >= 3)
+	const GLuint internalFormat = GL_RGBA8;
+#else
+	const GLuint internalFormat = GL_RGBA;
+#endif
+	/* OpenGL ES 2.0 guarantees only the 16 bit depth renderbuffer */
+#if defined(HAS_GL)
+	const GLuint depthFormat = GL_DEPTH_COMPONENT24;
+#else
+	const GLuint depthFormat = GL_DEPTH_COMPONENT16;
+#endif
+	GLint maxTex = 0;
+
+	if (0 == width || 0 == height)
+		return (false);
+
+	if (0 != m_rt.fbo && width == m_rt.width && height == m_rt.height)
+		return (true);
+
+	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+	if ((GLint)width > maxTex || (GLint)height > maxTex) {
+		/* the size is checked on every frame, report it once per run */
+		if (!m_rtLogged) {
+			m_rtLogged = true;
+			kodi::Log(ADDON_LOG_INFO, "%s: %ux%u does not fit into the maximum texture size (%d)",
+				__func__, width, height, maxTex);
+		}
+		return (false);
+	}
+
+	release_rt();
+
+	/* the color attachment is sampled by the post process shader */
+	glGenTextures(1, &m_rt.colorTex);
+	glBindTexture(GL_TEXTURE_2D, m_rt.colorTex);
+	glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, (GLsizei)width, (GLsizei)height, 0,
+		GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+	glGenRenderbuffers(1, &m_rt.depthRb);
+	glBindRenderbuffer(GL_RENDERBUFFER, m_rt.depthRb);
+	glRenderbufferStorage(GL_RENDERBUFFER, depthFormat, (GLsizei)width, (GLsizei)height);
+
+	glGenFramebuffers(1, &m_rt.fbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, m_rt.fbo);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+		m_rt.colorTex, 0);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
+		m_rt.depthRb);
+
+	if (GL_FRAMEBUFFER_COMPLETE != glCheckFramebufferStatus(GL_FRAMEBUFFER)) {
+		/* the status is checked on every frame, report it once per run */
+		if (!m_rtLogged) {
+			m_rtLogged = true;
+			kodi::Log(ADDON_LOG_INFO, "%s: the render target %ux%u is not complete, post process"
+				" is disabled", __func__, width, height);
+		}
+		release_rt();
+		return (false);
+	}
+
+	m_rt.width = width;
+	m_rt.height = height;
+	kodi::Log(ADDON_LOG_DEBUG, "%s: render target %ux%u created", __func__, width, height);
+
+	return (true);
+}
+
+void
+CScreensaver3dclock::release_rt(void) {
+
+	if (0 != m_rt.fbo) {
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glDeleteFramebuffers(1, &m_rt.fbo);
+		m_rt.fbo = 0;
+	}
+	if (0 != m_rt.colorTex) {
+		glBindTexture(GL_TEXTURE_2D, 0);
+		glDeleteTextures(1, &m_rt.colorTex);
+		m_rt.colorTex = 0;
+	}
+	if (0 != m_rt.depthRb) {
+		glBindRenderbuffer(GL_RENDERBUFFER, 0);
+		glDeleteRenderbuffers(1, &m_rt.depthRb);
+		m_rt.depthRb = 0;
+	}
+	m_rt.width = 0;
+	m_rt.height = 0;
+}
+
+/*
+ * Draw the fullscreen quad with the result of the render target into the framebuffer
+ * of Kodi. The FXAA and the copy pass keep the alpha channel as it is: Kodi composites
+ * the screensaver dialog with it. The 2x box filter averages it too, the alpha of the
+ * source pixel is part of the supersampled result there.
+ */
+void
+CScreensaver3dclock::draw_post_pass(const gl_state_t *state, uint32_t mode) {
+
+	if (0 == m_rt.fbo || 0 == m_postVbo || !m_postShader.ShaderOK())
+		return;
+
+	glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)state->framebufferBinding);
+	glViewport(state->viewport[0], state->viewport[1], state->viewport[2],
+		state->viewport[3]);
+
+	/* the pass writes every pixel, it must not be blended with what is already in the
+	 * framebuffer, the state of Kodi is restored at the end of Render() */
+	glDisable(GL_BLEND);
+	/* the quad is drawn at the middle of the depth range and must not be tested
+	 * against the depths the spheres wrote into the render target */
+	glDisable(GL_DEPTH_TEST);
+
+	if (!m_postShader.EnableShader())
+		return;
+
+	glUniform1i(m_postShader.uTexture, 0);
+	glUniform1i(m_postShader.uMode, (GLint)mode);
+	glUniform2f(m_postShader.uTexel, 1.0f / (float)m_rt.width, 1.0f / (float)m_rt.height);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, m_rt.colorTex);
+	glBindBuffer(GL_ARRAY_BUFFER, m_postVbo);
+
+	if (m_postShader.aPosition >= 0) {
+		glEnableVertexAttribArray(m_postShader.aPosition);
+		glVertexAttribPointer(m_postShader.aPosition, 3, GL_FLOAT, GL_FALSE, sizeof(vertex_t),
+			BUFFER_OFFSET(offsetof(vertex_t, pos)));
+	}
+	if (m_postShader.aTexcoord >= 0) {
+		glEnableVertexAttribArray(m_postShader.aTexcoord);
+		glVertexAttribPointer(m_postShader.aTexcoord, 2, GL_FLOAT, GL_FALSE, sizeof(vertex_t),
+			BUFFER_OFFSET(offsetof(vertex_t, tex)));
+	}
+
+	glDrawArrays(GL_TRIANGLES, 0, 6);
+
+	if (m_postShader.aTexcoord >= 0)
+		glDisableVertexAttribArray(m_postShader.aTexcoord);
+	if (m_postShader.aPosition >= 0)
+		glDisableVertexAttribArray(m_postShader.aPosition);
+
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glBindTexture(GL_TEXTURE_2D, 0);
+
+	m_postShader.DisableShader();
+}
+
+////////////////////////////////////////////////////////////////////////////
+// kodi::gui::gl::CShaderProgram of the post process pass
+
+void
+CPostShader::OnCompiledAndLinked() {
+
+	uTexture = glGetUniformLocation(ProgramHandle(), "u_texture");
+	uMode = glGetUniformLocation(ProgramHandle(), "u_mode");
+	uTexel = glGetUniformLocation(ProgramHandle(), "u_texel");
+	aPosition = glGetAttribLocation(ProgramHandle(), "a_position");
+	aTexcoord = glGetAttribLocation(ProgramHandle(), "a_texcoord");
 }
 
 ADDONCREATOR(CScreensaver3dclock);
