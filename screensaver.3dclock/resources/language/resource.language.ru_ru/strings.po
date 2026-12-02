@@ -71,3 +71,17 @@ msgstr "FXAA"
 msgctxt "#30802"
 msgid "Supersampling 2x"
 msgstr "Суперсэмплинг 2x"
+
+msgctxt "#30017"
+msgid "Flame implementation"
+msgstr "Реализация пламени"
+
+# Labels of the options of the 'flame_backend' setting
+
+msgctxt "#30810"
+msgid "CPU"
+msgstr "CPU"
+
+msgctxt "#30811"
+msgid "GPU (shaders)"
+msgstr "GPU (шейдеры)"

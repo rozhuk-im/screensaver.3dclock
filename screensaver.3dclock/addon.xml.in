@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <addon
   id="screensaver.3dclock"
-  version="1.1.0"
+  version="1.2.0"
   name="3D Clock"
   provider-name="Naezzhy Petr, Rozhuk Ivan">
   <requires>@ADDON_DEPENDS@</requires>
@@ -18,6 +18,8 @@
       <screenshot>resources/screenshot-01.png</screenshot>
     </assets>
     <news>
+      v1.2.0
+      - added the GPU flame implementation with a shader, selectable in settings
       v1.1.0
       - added post process antialiasing: FXAA and 2x supersampling
       - added analytic edge antialiasing for the edges of the cubes

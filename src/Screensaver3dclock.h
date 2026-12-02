@@ -38,6 +38,21 @@ enum {
 #define POST_MODE_FXAA		1
 #define POST_MODE_BOX2X		2
 
+/*
+ * Flame implementations, see the 'flame_backend' setting. Both produce the same
+ * FLAME_WIDTH x FLAME_HEIGHT pixels texture for the scene, the only difference is
+ * which part does the per pixel work.
+ */
+enum {
+	FLAME_CPU = 0,	/* cpu_flame_update() fills the buffer, the add-on uploads it */
+	FLAME_GPU = 1	/* the flame shader does the per pixel work, see CFlameShader below */
+};
+
+/* Modes of the flame shader, must match the defines of the shaders */
+#define FLAME_MODE_CHAIN	0	/* one column of a chain, the gate is the column uniform */
+#define FLAME_MODE_RESOLVE	1	/* assemble the field a chain scattered over its slots */
+#define FLAME_MODE_COLORIZE	2	/* palette step, the CPU version does it in its second loop */
+
 /* Cube with the face texture, one cube per time value */
 typedef struct cube_state_s {
 	uint32_t digit;
@@ -79,6 +94,65 @@ typedef struct rt_ctx_s {
 } rt_ctx_t;
 
 /*
+ * GPU flame state, the buffers of the chained pipeline: a tick runs 1022 column passes
+ * per chain (see resources/shaders/GL/flame_frag.glsl for the rules and for the mapping
+ * of the CPU buffer to pixels), the field textures hold the flame field values (the same
+ * values as the palBuf of the CPU version, one byte per pixel in the red channel).
+ *
+ *   state   the field as the tick starts it, that is what the previous tick resolved,
+ *           the texture the forward chain reads for the taps the CPU reads from the
+ *           buffer of the previous tick; it is also what the colorize pass samples
+ *   fwd[2]  the ping-pong slots of the forward chain, the seed column x = 0 lives in
+ *           slot 0 (the CPU wrote it before it ran its loops, the shader reads it from
+ *           the seed texture)
+ *   bwd_in  the result of the forward chain, assembled by the resolve pass: the texture
+ *           the backward chain reads for the taps the CPU reads from before its loop
+ *   bwd[2]  the ping-pong slots of the backward chain
+ *   color   what the scene samples, the palette of the resolved field, the same layout
+ *           as the texture that the CPU path uploads
+ *   seed    128 x 1, fed by the CPU with the same cpu_rand_byte() that the CPU flame
+ *           uses, one byte per 8 pixels block of the seed column
+ *
+ * A chain pass reads the column the previous pass wrote, so two slots per chain are
+ * enough and no pass ever reads the texture it writes; the slots hold only the columns
+ * the passes wrote into them, the resolves assemble the whole field from them by the
+ * parity of the column.
+ */
+typedef struct flame_gpu_ctx_s {
+	GLuint stateTex = 0;
+	GLuint stateFbo = 0;
+	GLuint fwdTex[2] = { 0, 0 };
+	GLuint fwdFbo[2] = { 0, 0 };
+	GLuint bwdInTex = 0;
+	GLuint bwdInFbo = 0;
+	GLuint bwdTex[2] = { 0, 0 };
+	GLuint bwdFbo[2] = { 0, 0 };
+	GLuint colorTex = 0;
+	GLuint colorFbo = 0;
+	GLuint seedTex = 0;
+	std::vector<uint8_t> seedBuf;	/* one RGBA texel per 8 pixels block of the seed column */
+	/* the state of Kodi saved by gpu_flame_setup() before the first pass of a tick and
+	 * restored by gpu_flame_teardown() after the last one: the tick changes the viewport,
+	 * the scissor test, the render target, the vertex buffer, the attributes, the program
+	 * and the texture units it samples */
+	GLint savedViewport[4] = { 0, 0, 0, 0 };
+	GLint savedScissor[4] = { 0, 0, 0, 0 };
+	GLint savedActiveTexture = 0;
+	GLint savedBuffer = 0;
+	GLint savedTexBinding[4] = { 0, 0, 0, 0 };
+	bool savedScissorTest = false;
+	bool savedCullFace = false;
+	/* the last values gpu_flame_draw() sent to GL, a chain sets its mode, its window, its
+	 * lags, its samplers and its render target once for all of its passes, so the cache
+	 * keeps it from sending them again 1022 times; reset by gpu_flame_setup() */
+	GLuint lastFbo = 0xffffffffu;
+	GLuint lastTex[4] = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
+	int lastMode = -2;
+	int lastColumn = -2;
+	int lastWindow[2] = { -2, -2 };
+	int lastLag[3] = { -2, -2, -2 };
+} flame_gpu_ctx_t;
+/*
  * Shader of the post process pass, see resources/shaders/GL/post_vert.glsl and
  * resources/shaders/GL/post_frag.glsl, the GLES pair has the same file names. Its
  * uniform and attribute locations are used by the add-on class below when it draws
@@ -94,6 +168,39 @@ public:
 	GLint uTexture = -1;
 	GLint uMode = -1;
 	GLint uTexel = -1;
+	GLint aPosition = -1;
+	GLint aTexcoord = -1;
+};
+
+/*
+ * Shader of the GPU flame, see resources/shaders/GL/flame_vert.glsl and
+ * resources/shaders/GL/flame_frag.glsl, the GLES pair has the same file names. Its
+ * uniform and attribute locations are used by the add-on class below when it runs the
+ * chained passes, the resolves and the colorize pass of a tick; the pipeline and the rule
+ * saying which texture a tap of the stencil must read are documented in the shader and in
+ * tools/_scratch/gs10.c and tools/_scratch/gsrt.c, the CPU model of the pipeline with its
+ * sensitivity table and the harness that compiles these shader files from disk, runs them on
+ * a real context and compares them with cpu_flame_update() stage by stage: both pairs are
+ * bitwise identical to it now, at 3, 20 and 100 ticks - the ES one needs its lookups to round
+ * to the whole byte for that, see the header of the GLES shader.
+ */
+class ATTR_DLL_LOCAL CFlameShader : public kodi::gui::gl::CShaderProgram
+{
+public:
+	/* kodi::gui::gl::CShaderProgram */
+	void OnCompiledAndLinked() override;
+
+	/* uniform and attribute locations, the sampler indices are the ones the add-on binds */
+	GLint uField = -1;			/* sampler 0, the texture written by the previous pass */
+	GLint uSlot1 = -1;			/* sampler 1, the other slot of the ping-pong */
+	GLint uBefore = -1;			/* sampler 2, the state before this chain */
+	GLint uSeed = -1;				/* sampler 3, the seed texture */
+	GLint uMode = -1;
+	GLint uColumn = -1;
+	GLint uWindow = -1;
+	GLint uLagLo = -1;
+	GLint uLagMid = -1;
+	GLint uLagHi = -1;
 	GLint aPosition = -1;
 	GLint aTexcoord = -1;
 };
@@ -123,6 +230,7 @@ private:
   bool m_showSpheres;
   bool m_showReflections;
   uint32_t m_flameFps;
+  uint32_t m_flameBackend;		/* which part generates the field, see FLAME_* */
   uint32_t m_aaMode;			/* post process mode, see AA_* */
   bool m_edgeAA;			/* analytic edge antialiasing of the geometry */
 
@@ -138,6 +246,8 @@ private:
   GLuint m_flameTex;
   GLuint m_postVbo;			/* vertex buffer of the post process quad */
   CPostShader m_postShader;
+  CFlameShader m_flameShader;
+  flame_gpu_ctx_t m_flameGpu;
   rt_ctx_t m_rt;
   bool m_rtLogged;			/* the reasons of the post process fallbacks are checked on
 					   every frame, they are logged once per add-on run */
@@ -181,6 +291,16 @@ private:
   bool ensure_rt(uint32_t width, uint32_t height);
   void release_rt(void);
   void draw_post_pass(const gl_state_t *state, uint32_t mode);
+
+  bool gpu_flame_prepare(void);
+  void gpu_flame_release(void);
+  void gpu_flame_tick(const gl_state_t *state);
+  /* the state of the flame passes is set up once per tick, the passes themselves only
+   * move the uniforms, the scissor rectangle and the render target */
+  void gpu_flame_setup(void);
+  void gpu_flame_teardown(void);
+  void gpu_flame_draw(uint32_t mode, GLuint dstFbo, GLuint tex0, GLuint tex1, GLuint tex2,
+      int column, int winLo, int winHi, int lagLo, int lagMid, int lagHi);
 
   void save_gl_state(gl_state_t *state);
   void restore_gl_state(const gl_state_t *state);
