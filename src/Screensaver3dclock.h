@@ -53,10 +53,23 @@ enum {
 #define FLAME_MODE_RESOLVE	1	/* assemble the field a chain scattered over its slots */
 #define FLAME_MODE_COLORIZE	2	/* palette step, the CPU version does it in its second loop */
 
+/*
+ * Cube face textures, one texture per time value of 00..59, direct indexed by value and
+ * lazy on purpose: the texture of a value is made on its first use and the cache holds its
+ * id afterwards, so a value which shows up again is served by the id alone - no glyph work,
+ * no software rasterizer and no upload on those frames. Only the values the clock reaches get
+ * a texture, but a running clock reaches all of them - the seconds cube runs over 00..59 every
+ * minute - so the cache is filled to its full size within the first minute of a run.
+ *
+ * A texture is BITMAP_WIDTH x BITMAP_HEIGHT RGBA, so the full cache is 60 MB, and that is what
+ * the laziness trades for making a value once per run instead of once per change of it.
+ */
+#define FACE_CACHE_COUNT	60
+
 /* Cube with the face texture, one cube per time value */
 typedef struct cube_state_s {
-	uint32_t digit;
-	GLuint texture;
+	uint32_t digit;		/* the time value the cube shows */
+	GLuint texture;		/* the cache entry of that value, see faceTextureFor() */
 	float x;
 	float y;
 	float d_y;
@@ -272,6 +285,7 @@ private:
   GLuint m_vbo;
   GLuint m_flameTex;
   GLuint m_postVbo;			/* vertex buffer of the post process quad */
+  GLuint m_faceTex[FACE_CACHE_COUNT] = { 0 };	/* the face textures cache, lazy */
   CPostShader m_postShader;
   CFlameShader m_flameShader;
   flame_gpu_ctx_t m_flameGpu;
@@ -308,6 +322,9 @@ private:
   void get_settings();
   bool prepare_gl();
   void release_gl();
+  /* the face texture of a time value, see FACE_CACHE_COUNT: made on its first use and
+   * looked up in the cache on every later one; 0 when the cache can not serve the value */
+  GLuint faceTextureFor(uint32_t value);
 
   void setup_vertex_attributes(void);
   void release_vertex_attributes(void);
