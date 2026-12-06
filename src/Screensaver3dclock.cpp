@@ -17,7 +17,8 @@
  *  original as possible:
  *    - three cubes with hours, minutes and seconds rotating in front of flame,
  *    - flame field generated on CPU and uploaded as texture,
- *    - digits rendered by FreeType into the cube face textures,
+ *    - digits rendered by FreeType into the cube face textures, one texture per time
+ *      value, made on its first use and cached from then on, see FACE_CACHE_COUNT,
  *    - spheres between cubes.
  *
  *  Scene geometry, flame field and face textures are made by the CPU part,
@@ -194,16 +195,9 @@ CScreensaver3dclock::prepare_gl() {
 			GL_UNSIGNED_BYTE, m_cpu.flameBuf.data());
 	}
 
-	for (size_t i = 0; i < CUBES_COUNT; i ++) {
-		if (0 == m_cubes[i].texture)
-			glGenTextures(1, &m_cubes[i].texture);
-		glBindTexture(GL_TEXTURE_2D, m_cubes[i].texture);
-		glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		cpu_face_compose(&m_cpu, 0); /* fill texture with something valid */
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, BITMAP_WIDTH, BITMAP_HEIGHT, 0, GL_RGBA,
-			GL_UNSIGNED_BYTE, m_cpu.faceBuf.data());
-	}
+	/* the cube face textures are not made here, the cache makes the texture of a value on
+	 * its first use, see faceTextureFor(); the glyphs and the unpack alignment above are
+	 * exactly what that first use needs */
 
 	glBindTexture(GL_TEXTURE_2D, 0);
 
@@ -234,10 +228,10 @@ CScreensaver3dclock::release_gl() {
 		glDeleteTextures(1, &m_flameTex);
 		m_flameTex = 0;
 	}
-	for (size_t i = 0; i < CUBES_COUNT; i ++) {
-		if (0 != m_cubes[i].texture) {
-			glDeleteTextures(1, &m_cubes[i].texture);
-			m_cubes[i].texture = 0;
+	for (size_t i = 0; i < FACE_CACHE_COUNT; i ++) {
+		if (0 != m_faceTex[i]) {
+			glDeleteTextures(1, &m_faceTex[i]);
+			m_faceTex[i] = 0;
 		}
 	}
 
@@ -248,6 +242,38 @@ CScreensaver3dclock::release_gl() {
 	m_flameQuadMesh.clear();
 	m_sphereMesh.clear();
 	m_postQuadMesh.clear();
+}
+
+/*
+ * The cube face texture of a time value, see FACE_CACHE_COUNT. The texture of a value is
+ * composed and uploaded on its first use and from then on the cache holds nothing but its id,
+ * so a value the scene shows again - which is every value it shows more than once, the seconds
+ * cube runs over all of 00..59 every minute - is served by the id alone.
+ *
+ * Called from Render(), so with the GL context of Kodi current and after prepare_gl() made the
+ * glyphs and set the unpack alignment the upload needs. Returns 0 when the cache can not serve
+ * the value, which the clock never asks for: it shows 00..59 and the cache holds all of them.
+ */
+GLuint
+CScreensaver3dclock::faceTextureFor(uint32_t value) {
+
+	if (value >= FACE_CACHE_COUNT)
+		return (0);
+
+	if (0 != m_faceTex[value])
+		return (m_faceTex[value]);	/* an earlier frame made it */
+
+	cpu_face_compose(&m_cpu, value);	/* the one time work of this value */
+	glGenTextures(1, &m_faceTex[value]);
+	glBindTexture(GL_TEXTURE_2D, m_faceTex[value]);
+	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, BITMAP_WIDTH, BITMAP_HEIGHT, 0, GL_RGBA,
+		GL_UNSIGNED_BYTE, m_cpu.faceBuf.data());
+
+	kodi::Log(ADDON_LOG_DEBUG, "%s: value %u got its own texture", __func__, value);
+
+	return (m_faceTex[value]);
 }
 
 void
@@ -564,13 +590,10 @@ CScreensaver3dclock::Render() {
 	m_prevTimeMs = cur_time_ms;
 
 	for (i = 0; i < CUBES_COUNT; i ++) {
-		if (time_val[i] != m_cubes[i].digit) {
-			m_cubes[i].digit = time_val[i];
-			cpu_face_compose(&m_cpu, time_val[i]);
-			glBindTexture(GL_TEXTURE_2D, m_cubes[i].texture);
-			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, BITMAP_WIDTH, BITMAP_HEIGHT, GL_RGBA,
-				GL_UNSIGNED_BYTE, m_cpu.faceBuf.data());
-		}
+		/* the face texture of the value, see faceTextureFor(): composed and uploaded once
+		 * on its first use and only looked up in the cache on every later frame */
+		m_cubes[i].digit = time_val[i];
+		m_cubes[i].texture = faceTextureFor(time_val[i]);
 		/* see cube_update() of the original program */
 		m_cubes[i].angle_x += rotation_delta;
 		if (m_cubes[i].angle_x > 360.0f) {
