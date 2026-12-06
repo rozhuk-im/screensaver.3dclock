@@ -60,9 +60,9 @@ out vec4 fragColor;
  * column belongs to the slot whose parity matches it, what no pass wrote comes from
  * u_before and the seed column from the seed texture. The colorize is the palette step of
  * the backward loop of the CPU. Verified pixel by pixel against cpu_flame_update() twice,
- * in tools/_scratch/gs10.c, the CPU model of this pipeline with explicit index arithmetic
+ * in tools/gs10.c, the CPU model of this pipeline with explicit index arithmetic
  * everywhere and a sensitivity table saying that every knob of it must move the result, and
- * in tools/_scratch/gsrt.c, which compiles these files from disk and runs them through the
+ * in tools/gsrt.c, which compiles these files from disk and runs them through the
  * pipeline on a real context: bitwise identical to cpu.cpp at every stage at 3, 20 and 100
  * ticks, both with the scissor and drawing unclipped on the gate. The GLES twin is identical
  * too, and it needs the rounding of the lookups to the whole byte for it, see its header.

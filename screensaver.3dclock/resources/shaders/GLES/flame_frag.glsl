@@ -50,7 +50,7 @@ uniform int u_lag_hi;        /* 1: the y+1 tap reads u_before */
  * tick, 818 on the second, growing, every one of them exactly one value; the spellings of the
  * division itself (the exact reciprocal, an epsilon, the folded reciprocal) change none of
  * that. With it, 0 diffs at every stage at 3, 20 and 100 ticks, with the scissor and on the
- * gate alone - tools/_scratch/gsrt.c, and sh_roundtap/ sh_roundsum/ are the measured variants.
+ * gate alone - tools/gsrt.c, and tools/sh_roundtap/ tools/sh_roundsum/ are the measured variants.
  */
 float field_at(int x, int y)
 {

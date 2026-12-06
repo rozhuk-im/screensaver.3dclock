@@ -110,27 +110,53 @@ typedef struct rt_ctx_s {
  *   bwd[2]  the ping-pong slots of the backward chain
  *   color   what the scene samples, the palette of the resolved field, the same layout
  *           as the texture that the CPU path uploads
- *   seed    128 x 1, fed by the CPU with the same cpu_rand_byte() that the CPU flame
- *           uses, one byte per 8 pixels block of the seed column
+ *   seed    128 x 1, fed by the CPU on every tick with the same cpu_rand_byte() that the
+ *           CPU flame uses, one byte per 8 pixels block of the seed column
  *
  * A chain pass reads the column the previous pass wrote, so two slots per chain are
  * enough and no pass ever reads the texture it writes; the slots hold only the columns
  * the passes wrote into them, the resolves assemble the whole field from them by the
  * parity of the column.
+ *
+ * DOUBLE BUFFERING. The three buffers a tick shares with somebody outside the tick have a
+ * front and a back pair and the tick swaps them - at its top for the seed and for the color
+ * and at the end of the chains for the state - so that a tick neither writes what somebody
+ * else may still be using nor reads what a pass of this very tick has just written:
+ *
+ *   state  the resolve writes the back pair and the swap gives it to the next tick; the
+ *          forward chain of a tick reads the pair the previous tick resolved and the
+ *          colorize reads the pair the resolve of this tick wrote. It is the same data the
+ *          single buffered pipeline was verified on, the boundary cells the chains never
+ *          wrote are carried from tick to tick either way, so nothing of that verification
+ *          moves here
+ *   seed   the CPU uploads the bytes of a tick into the pair the previous tick did not touch
+ *          at all and the swap makes it the pair the passes of this tick sample
+ *   color  the colorize writes the back pair and the scene samples the front one: the
+ *          field on the screen is the one the previous tick colorized. One tick of latency
+ *          is what double buffering costs and it is the whole point - the texture the
+ *          scene samples is never a texture the pipeline is writing.
+ *
+ * The units are the other half of the separation. The scene and the post process pass
+ * sample the unit 0 and so do the shaders of Kodi, which keeps its own textures there; the
+ * pipeline keeps to its own units, see FLAME_UNIT_* of the .cpp, and the save/restore
+ * around a tick covers all of them so that the host is left as it was found.
  */
 typedef struct flame_gpu_ctx_s {
-	GLuint stateTex = 0;
-	GLuint stateFbo = 0;
+	GLuint stateTex[2] = { 0, 0 };	/* the field as the tick starts it, the front pair */
+	GLuint stateFbo[2] = { 0, 0 };
 	GLuint fwdTex[2] = { 0, 0 };
 	GLuint fwdFbo[2] = { 0, 0 };
 	GLuint bwdInTex = 0;
 	GLuint bwdInFbo = 0;
 	GLuint bwdTex[2] = { 0, 0 };
 	GLuint bwdFbo[2] = { 0, 0 };
-	GLuint colorTex = 0;
-	GLuint colorFbo = 0;
-	GLuint seedTex = 0;
+	GLuint colorTex[2] = { 0, 0 };	/* what the scene samples, the front pair */
+	GLuint colorFbo[2] = { 0, 0 };
+	GLuint seedTex[2] = { 0, 0 };	/* the pair the CPU uploaded into last, see above */
 	std::vector<uint8_t> seedBuf;	/* one RGBA texel per 8 pixels block of the seed column */
+	uint32_t stateCur = 0;		/* the pair a tick runs on, the resolve writes the other */
+	uint32_t seedCur = 0;		/* the pair the passes sample, the upload fills the other */
+	uint32_t colorCur = 0;		/* the pair the scene samples, the colorize writes the other */
 	/* the state of Kodi saved by gpu_flame_setup() before the first pass of a tick and
 	 * restored by gpu_flame_teardown() after the last one: the tick changes the viewport,
 	 * the scissor test, the render target, the vertex buffer, the attributes, the program
@@ -139,14 +165,15 @@ typedef struct flame_gpu_ctx_s {
 	GLint savedScissor[4] = { 0, 0, 0, 0 };
 	GLint savedActiveTexture = 0;
 	GLint savedBuffer = 0;
-	GLint savedTexBinding[4] = { 0, 0, 0, 0 };
+	GLint savedTexBinding[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
 	bool savedScissorTest = false;
 	bool savedCullFace = false;
 	/* the last values gpu_flame_draw() sent to GL, a chain sets its mode, its window, its
 	 * lags, its samplers and its render target once for all of its passes, so the cache
 	 * keeps it from sending them again 1022 times; reset by gpu_flame_setup() */
 	GLuint lastFbo = 0xffffffffu;
-	GLuint lastTex[4] = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
+	GLuint lastTex[8] = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+		0xffffffffu, 0xffffffffu, 0xffffffffu };
 	int lastMode = -2;
 	int lastColumn = -2;
 	int lastWindow[2] = { -2, -2 };
@@ -178,7 +205,7 @@ public:
  * uniform and attribute locations are used by the add-on class below when it runs the
  * chained passes, the resolves and the colorize pass of a tick; the pipeline and the rule
  * saying which texture a tap of the stencil must read are documented in the shader and in
- * tools/_scratch/gs10.c and tools/_scratch/gsrt.c, the CPU model of the pipeline with its
+ * tools/gs10.c and tools/gsrt.c, the CPU model of the pipeline with its
  * sensitivity table and the harness that compiles these shader files from disk, runs them on
  * a real context and compares them with cpu_flame_update() stage by stage: both pairs are
  * bitwise identical to it now, at 3, 20 and 100 ticks - the ES one needs its lookups to round
@@ -296,8 +323,9 @@ private:
   void gpu_flame_release(void);
   void gpu_flame_tick(const gl_state_t *state);
   /* the state of the flame passes is set up once per tick, the passes themselves only
-   * move the uniforms, the scissor rectangle and the render target */
-  void gpu_flame_setup(void);
+   * move the uniforms, the scissor rectangle and the render target; false when the state
+   * could not be applied and the tick has to be skipped */
+  bool gpu_flame_setup(void);
   void gpu_flame_teardown(void);
   void gpu_flame_draw(uint32_t mode, GLuint dstFbo, GLuint tex0, GLuint tex1, GLuint tex2,
       int column, int winLo, int winHi, int lagLo, int lagMid, int lagHi);
