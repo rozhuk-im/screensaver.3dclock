@@ -12,6 +12,10 @@
           </constraints>
           <control type="slider" format="integer"/>
         </setting>
+        <setting id="spheres" type="boolean" label="30013">
+          <default>true</default>
+          <control type="toggle" />
+        </setting>
         <setting id="flame" type="boolean" label="30011">
           <default>true</default>
           <control type="toggle" />
@@ -24,6 +28,9 @@
               <option label="30811">1</option> <!-- GPU (shaders) -->
             </options>
           </constraints>
+          <dependencies>
+            <dependency type="enable" setting="flame" operator="is">true</dependency>
+          </dependencies>
           <control type="spinner" format="integer"/>
         </setting>
         <setting id="flame_fps" type="integer" label="30012">
@@ -31,19 +38,18 @@
           <constraints>
             <minimum>5</minimum>
             <step>5</step>
-            <maximum>60</maximum>
+            <maximum>120</maximum>
           </constraints>
           <dependencies>
             <dependency type="enable" setting="flame" operator="is">true</dependency>
           </dependencies>
           <control type="slider" format="integer"/>
         </setting>
-        <setting id="spheres" type="boolean" label="30013">
-          <default>true</default>
-          <control type="toggle" />
-        </setting>
         <setting id="reflections" type="boolean" label="30014">
           <default>false</default>
+          <dependencies>
+            <dependency type="enable" setting="flame" operator="is">true</dependency>
+          </dependencies>
           <control type="toggle" />
         </setting>
         <setting id="antialiasing" type="integer" label="30015">
