@@ -100,6 +100,7 @@ cpu_rand_val(cpu_ctx_t *ctx, uint32_t max_val) {
 }
 
 /* Flame updating, two pass flame gen method of the original program */
+#ifdef REFERENCE_IMPL
 void
 cpu_flame_update(cpu_ctx_t *ctx) {
 	size_t i, j;
@@ -143,6 +144,188 @@ cpu_flame_update(cpu_ctx_t *ctx) {
 		}
 	}
 }
+#else /* !REFERENCE_IMPL */
+
+/*
+ * The same tick without any architecture specific code, so that this is also the code a CPU
+ * without AVX2 runs.  The chains work on the field transposed: a chain pass is then one
+ * contiguous run and its three taps are three shifted loads of the same run, and the transpose
+ * is folded into the colorize, which is the pass that fills the buffer the texture is uploaded
+ * from.  The buffers are kept apart because a lagged tap and the resolve both read the field as
+ * the tick started, not as a chain left it.  The division is spelled in integers, which is what
+ * the compiler computes for it anyway: the same byte as the float division of the version above
+ * for every sum 0..765.  Windows as in the version above: the chains and the colorize do not
+ * touch the seed column, the frame rows and the last column, the colorize does not touch row 1.
+ */
+#define FLAME_CELLS	((size_t)FLAME_WIDTH * FLAME_HEIGHT)
+#define CHN(x, y)	((size_t)(x) * FLAME_HEIGHT + (y))	/* a cell of the scratch */
+#define BUF(x, y)	((size_t)(y) * FLAME_WIDTH + (x))	/* a cell of the buffers of the context */
+
+static uint8_t f_scratch_a[FLAME_CELLS];		/* the field, double buffered: the tick start and */
+static uint8_t f_scratch_b[FLAME_CELLS];		/* the resolve output, the two swap every tick */
+static uint8_t *f_start, *f_res;
+static uint8_t f_chain_fwd[FLAME_CELLS];		/* the forward chain */
+static uint8_t f_chain_bwd[FLAME_CELLS];		/* the backward chain */
+static uint8_t f_seed[FLAME_WIDTH];			/* the seed bytes, eight cells of the column each */
+static bool f_scratchInit = false;
+
+static void
+f_scratch_reset(void) {
+
+	memset(f_scratch_a, 0x00, sizeof(f_scratch_a));
+	memset(f_scratch_b, 0x00, sizeof(f_scratch_b));
+	memset(f_chain_fwd, 0x00, sizeof(f_chain_fwd));
+	memset(f_chain_bwd, 0x00, sizeof(f_chain_bwd));
+	memset(f_seed, 0x00, sizeof(f_seed));
+	f_start = f_scratch_a;
+	f_res = f_scratch_b;
+	f_scratchInit = true;
+}
+
+/* the division of the three taps as the compiler computes it: the floor of 100/297 of the sum */
+static inline uint8_t
+f_step(uint32_t sum) {
+	uint8_t tmp;
+
+	tmp = (uint8_t)(sum * 100u / 297u);
+	if (tmp > 1) {
+		tmp --;
+	} else {
+		tmp = 0;
+	}
+
+	return (tmp);
+}
+
+static void
+f_seeds(cpu_ctx_t *ctx) {
+	uint8_t *pal_buf;
+	uint8_t color;
+	size_t i, j;
+
+	pal_buf = ctx->palBuf.data();
+
+	for (i = 0; i < FLAME_WIDTH; i += 8) {
+		color = cpu_rand_byte(ctx);
+		for (j = 0; j < 8; j ++) {
+			f_seed[i + j] = color;
+			pal_buf[(i + j) * FLAME_HEIGHT + 0] = color; /* seed row of the field */
+		}
+	}
+}
+
+static void
+f_seed_column(void) {
+	size_t y;
+
+	for (y = 0; y < FLAME_HEIGHT; y ++) {
+		f_start[CHN(0, y)] = f_seed[y];
+		f_chain_fwd[CHN(0, y)] = f_seed[y];
+		f_chain_bwd[CHN(0, y)] = f_seed[y];
+	}
+}
+
+static void
+f_chain_fwd_pass(void) {
+	const uint8_t *own, *lag;
+	uint8_t *dst;
+	size_t x, y;
+
+	for (x = 1; x < (FLAME_WIDTH - 1); x ++) {
+		own = &f_chain_fwd[CHN(x - 1, 0)];		/* the column the pass wrote last */
+		lag = &f_start[CHN(x - 1, 0)];		/* the field as the tick started */
+		dst = &f_chain_fwd[CHN(x, 0)];
+		for (y = 1; y < (FLAME_HEIGHT - 1); y ++) {
+			dst[y] = f_step(own[y - 1] + own[y] + lag[y + 1]);
+		}
+	}
+}
+
+static void
+f_chain_bwd_pass(void) {
+	const uint8_t *own, *lag;
+	uint8_t *dst;
+	size_t x, y;
+
+	for (x = 1; x < (FLAME_WIDTH - 1); x ++) {
+		own = &f_chain_bwd[CHN(x - 1, 0)];		/* the column the pass wrote last */
+		lag = &f_chain_fwd[CHN(x - 1, 0)];		/* the backward chain lags on the forward one */
+		dst = &f_chain_bwd[CHN(x, 0)];
+		for (y = 2; y < (FLAME_HEIGHT - 1); y ++) {
+			dst[y] = f_step(own[y + 1] + own[y] + lag[y - 1]);
+		}
+	}
+}
+
+static void
+f_resolve(void) {
+	uint8_t *dst;
+	size_t x, y;
+
+	for (x = 1; x < (FLAME_WIDTH - 1); x ++) {
+		dst = &f_res[CHN(x, 0)];
+		dst[1] = f_chain_fwd[CHN(x, 1)];		/* row 1 is the forward chain's */
+		for (y = 2; y < (FLAME_HEIGHT - 1); y ++) {
+			dst[y] = f_chain_bwd[CHN(x, y)];
+		}
+	}
+	for (x = 1; x < FLAME_WIDTH; x ++) {		/* the frame rows are not chain cells */
+		f_res[CHN(x, 0)] = f_start[CHN(x, 0)];
+		f_res[CHN(x, FLAME_HEIGHT - 1)] = f_start[CHN(x, FLAME_HEIGHT - 1)];
+	}
+	for (y = 0; y < FLAME_HEIGHT; y++) {
+		f_res[CHN(0, y)] = f_seed[y];		/* the seed column */
+	}
+}
+
+static void
+f_out(cpu_ctx_t *ctx) {
+	uint8_t *pal_buf, *p;
+	rgb_t *flame_buf;
+	size_t x, y;
+
+	pal_buf = ctx->palBuf.data();
+	flame_buf = (rgb_t *)ctx->flameBuf.data();
+
+	for (y = 1; y < (FLAME_HEIGHT - 1); y ++) {	/* the field, in the order of the buffers */
+		p = &pal_buf[BUF(0, y)];
+		p[0] = f_seed[y];				/* the seed column */
+		for (x = 1; x < (FLAME_WIDTH - 1); x ++) {
+			p[x] = f_res[CHN(x, y)];
+		}
+	}
+	for (y = 2; y < (FLAME_HEIGHT - 1); y ++) {	/* the colorize */
+		p = &pal_buf[BUF(0, y)];
+		for (x = 1; x < (FLAME_WIDTH - 1); x ++) {
+			flame_buf[BUF(x, y)] = ctx->palit[p[x]];
+		}
+	}
+}
+
+void
+cpu_flame_update(cpu_ctx_t *ctx) {
+
+	if (!f_scratchInit) {
+		f_scratch_reset();
+	}
+
+	f_seeds(ctx);
+	f_seed_column();
+	f_chain_fwd_pass();
+	f_chain_bwd_pass();
+	f_resolve();
+	f_out(ctx);
+
+	/* the resolve output is the field as the next tick starts it */
+	if (f_start == f_scratch_a) {
+		f_start = f_scratch_b;
+		f_res = f_scratch_a;
+	} else {
+		f_start = f_scratch_a;
+		f_res = f_scratch_b;
+	}
+}
+#endif /* REFERENCE_IMPL */
 
 /*
  * Glyphs of digits from the font, FreeType part of the original program
