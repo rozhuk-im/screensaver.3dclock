@@ -5,7 +5,7 @@ This is a [Kodi](https://kodi.tv) screensaver addon.
 Rotating cubes with hours, minutes and seconds in front of the flame.
 Port of the [3dclock_screensaver](https://github.com/rozhuk-im/3dclock_screensaver) project.
 
-![screenshot](screensaver.3dclock/resources/screenshot-01.png)
+![screenshot](screensaver.3dclock/resources/screenshot-01.jpg)
 
 [![License: BSD 2-Clause](https://img.shields.io/badge/License-BSD%202--Clause-blue.svg)](LICENSE.md)
 [![Build and run tests](https://github.com/rozhuk-im/screensaver.3dclock/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/rozhuk-im/screensaver.3dclock/actions/workflows/build.yml)
